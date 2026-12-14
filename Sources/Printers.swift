@@ -13,10 +13,10 @@ struct Printer: Identifiable, Equatable {
     id == "HP_Smart_Tank_510_series" ? "HP Smart Tank 519" : name
   }
   var queueStatus: String {
-    if paused { return "队列已停用" }
-    if !accepting { return "队列不接收任务" }
-    if reportedOffline { return "队列报告离线" }
-    return "队列已启用"
+    if paused { return tr("Queue paused") }
+    if !accepting { return tr("Queue rejecting jobs") }
+    if reportedOffline { return tr("Queue reports offline") }
+    return tr("Queue enabled")
   }
   static func preferred(_ list: [Printer], saved: String) -> String {
     // Never redirect a saved job to a different destination on disappearance.
@@ -41,13 +41,13 @@ enum DeviceState: Equatable {
   }
   var label: String {
     switch self {
-    case .checking: return "正在检测…"
-    case .ready: return "在线 · 就绪"
-    case .printing: return "在线 · 打印中"
-    case .stopped: return "在线 · 已停止"
-    case .refusing: return "在线 · 不接收任务"
-    case .unreachable: return "离线或无法连接"
-    case .unknown: return "在线状态未知"
+    case .checking: return tr("Checking…")
+    case .ready: return tr("Online · Ready")
+    case .printing: return tr("Online · Printing")
+    case .stopped: return tr("Online · Stopped")
+    case .refusing: return tr("Online · Not accepting jobs")
+    case .unreachable: return tr("Offline or unreachable")
+    case .unknown: return tr("Status unknown")
     }
   }
 }

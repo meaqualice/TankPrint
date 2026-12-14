@@ -43,7 +43,7 @@ final class WordConverter {
       return "free"
     }
     guard let script = Bundle.main.url(forResource: "Word", withExtension: "applescript") else {
-      throw Problem("未找到 Word 转换脚本。")
+      throw Problem(tr("Word conversion script not found."))
     }
     let p = Process()
     let pipe = Pipe()
@@ -58,24 +58,39 @@ final class WordConverter {
       in: .whitespacesAndNewlines)
     if p.terminationStatus != 0 {
       if message.contains("-1743") {
-        throw Problem("请在系统设置 → 隐私与安全性 → 自动化中允许 TankPrint 控制 Microsoft Word。")
+        throw Problem(
+          tr(
+            "Allow TankPrint to control Microsoft Word in System Settings → Privacy & Security → Automation."
+          ))
       }
-      if message.contains("-1712") { throw Problem("Word 响应超时，请检查是否有待处理的 Word 对话框。") }
-      throw Problem("Word 未能完成转换，请确认已安装并激活 Microsoft Word。\n" + message)
+      if message.contains("-1712") {
+        throw Problem(tr("Word timed out. Check for an open dialog in Word."))
+      }
+      throw Problem(
+        tr(
+          "Word could not convert the file. Check that Microsoft Word is installed and activated.\n"
+        ) + message)
     }
     return message
   }
   private func check(_ url: URL) throws {
     let result = try invoke([url.path])
     if result == "busy" { throw occupied(url) }
-    guard result == "free" else { throw Problem("无法确认文档是否正在使用，请重试。") }
+    guard result == "free" else {
+      throw Problem(tr("Could not check whether the document is in use. Try again."))
+    }
   }
   private func occupied(_ url: URL) -> Problem {
-    Problem("《\(url.lastPathComponent)》正在 Word 中使用，不可打印。请关闭该文档后重试。")
+    Problem(
+      tr(
+        "“%@” is open in Word and cannot be printed. Close it in Word and try again.",
+        url.lastPathComponent))
   }
   private func read(_ url: URL) throws -> Data {
     let data = try Data(contentsOf: url)
-    guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else { throw Problem("仅支持未加密的 DOCX 文件。") }
+    guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
+      throw Problem(tr("Only unencrypted DOCX files are supported."))
+    }
     return data
   }
   func verify(_ source: WordReference) throws {
@@ -83,7 +98,10 @@ final class WordConverter {
     defer { lock.unlock() }
     try check(source.url)
     guard Data(SHA256.hash(data: try read(source.url))) == source.digest else {
-      throw Problem("《\(source.url.lastPathComponent)》已更改，请移除旧文档并重新导入后再打印。")
+      throw Problem(
+        tr(
+          "“%@” has changed. Remove the old copy and import the file again before printing.",
+          source.url.lastPathComponent))
     }
   }
   func convert(_ original: URL, engine: DocumentEngine = .word) throws -> WordResult {
@@ -105,8 +123,10 @@ final class WordConverter {
     }
     guard let document = PDFDocument(data: pdf), document.pageCount > 0, document.allowsPrinting
     else {
-      if engine == .word { throw WordExportFailure(reason: "Word 未生成有效 PDF。") }
-      throw Problem("LibreOffice 未生成有效 PDF。")
+      if engine == .word {
+        throw WordExportFailure(reason: tr("Word did not produce a valid PDF."))
+      }
+      throw Problem(tr("LibreOffice did not produce a valid PDF."))
     }
     cache.setObject(pdf as NSData, forKey: key, cost: pdf.count)
     return WordResult(pdf: pdf, reference: reference, reused: false)
@@ -130,7 +150,8 @@ final class WordConverter {
     }
     if status == "busy" { throw occupied(url) }
     guard status == "converted", let pdf = try? Data(contentsOf: output) else {
-      throw WordExportFailure(reason: "Word 没有返回可打印的 PDF，请检查 Word 中的提示。")
+      throw WordExportFailure(
+        reason: tr("Word did not return a printable PDF. Check for a prompt in Word."))
     }
     return pdf
   }
@@ -166,7 +187,8 @@ enum LibreOffice {
 
   static func render(_ data: Data) throws -> Data {
     guard let binary = executable else {
-      throw Problem("未找到 LibreOffice。请安装后重试，或在设置中选择 Microsoft Word。")
+      throw Problem(
+        tr("LibreOffice was not found. Install it or select Microsoft Word in Settings."))
     }
     let fm = FileManager.default
     let dir = fm.temporaryDirectory.appendingPathComponent(
@@ -196,12 +218,15 @@ enum LibreOffice {
         kill(process.processIdentifier, SIGKILL)
         process.waitUntilExit()
       }
-      throw Problem("LibreOffice 转换超过两分钟，已停止。")
+      throw Problem(tr("LibreOffice conversion stopped after two minutes."))
     }
     guard process.terminationStatus == 0,
       let pdf = try? Data(contentsOf: dir.appendingPathComponent("source.pdf"))
     else {
-      throw Problem("LibreOffice 未生成 PDF，请检查 DOCX 是否损坏或受保护。")
+      throw Problem(
+        tr(
+          "LibreOffice did not produce a PDF. Check whether the DOCX file is damaged or protected.")
+      )
     }
     return pdf
   }

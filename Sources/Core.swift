@@ -8,11 +8,23 @@ struct Problem: LocalizedError {
 }
 
 struct Options: Codable, Hashable {
-  static let papers = ["A4", "A4 无边距", "A5", "10 × 15 cm"]
-  static let media = ["普通纸", "轻薄纸", "光面照片纸", "HP 特种光面纸", "HP 特种哑光纸"]
-  static let colors = ["彩色", "单色灰度", "纯黑白（二值化）", "混合灰度", "自动灰度", "自动"]
-  static let quality = ["草稿", "普通", "高质量"]
-  static let duplex = ["单面", "手动双面 · 长边", "手动双面 · 短边"]
+  static var papers: [String] { ["A4", tr("A4 Borderless"), "A5", "10 × 15 cm"] }
+  static var media: [String] {
+    [
+      tr("Plain paper"), tr("Lightweight paper"), tr("Glossy photo paper"),
+      tr("HP specialty glossy"), tr("HP specialty matte"),
+    ]
+  }
+  static var colors: [String] {
+    [
+      tr("Color output"), tr("Monochrome"), tr("Black and white (binary)"),
+      tr("Composite grayscale"), tr("Auto grayscale"), tr("Auto"),
+    ]
+  }
+  static var quality: [String] { [tr("Draft"), tr("Normal"), tr("High")] }
+  static var duplex: [String] {
+    [tr("One-sided"), tr("Manual · Long edge"), tr("Manual · Short edge")]
+  }
   static let per = [1, 2, 4, 8, 16]
   var paper = 0, medium = 0, color = 1, quality = 1, duplex = 0, up = 1
   var landscape = false, fit = 0, resolution = 0, optimize = 0, intent = 0
@@ -76,6 +88,19 @@ struct Preset: Codable, Identifiable, Equatable {
   var name: String
   var settings: Options
   var id: String { name }
+  // Stored names stay unchanged for compatibility with v0.4 presets.
+  var displayName: String {
+    switch name {
+    case "日常文档": return tr("Everyday Documents")
+    case "经济打印": return tr("Economy")
+    case "高清文字": return tr("Sharp Text")
+    case "双面文档": return tr("Two-Sided Documents")
+    case "彩色文档": return tr("Color Documents")
+    case "高清彩色": return tr("High-Quality Color")
+    case "纯黑白文档": return tr("Black and White")
+    default: return name
+    }
+  }
   static let standard = [
     Preset(name: "日常文档", settings: Options()),
     Preset(name: "经济打印", settings: Options(quality: 0)),
@@ -103,10 +128,11 @@ struct Source: Identifiable {
       document = PDFDocument()
       document.insert(p, at: 0)
     } else {
-      throw Problem("无法打印 \(name)，请检查文件是否加密、受限或损坏。")
+      throw Problem(
+        tr("Cannot print “%@”. Check whether it is encrypted, restricted or damaged.", name))
     }
   }
-  init(_ pdf: PDFDocument, name: String = "示例.pdf") {
+  init(_ pdf: PDFDocument, name: String = tr("Sample.pdf")) {
     document = pdf
     self.name = name
   }
@@ -170,7 +196,7 @@ enum Renderer {
     let result = NSMutableData()
     guard !faces.isEmpty, let sink = CGDataConsumer(data: result),
       let out = CGContext(consumer: sink, mediaBox: &box, nil)
-    else { throw Problem("无法创建打印 PDF") }
+    else { throw Problem(tr("Could not create the print PDF.")) }
     for face in faces {
       try autoreleasepool {
         out.beginPDFPage(nil)
@@ -182,13 +208,15 @@ enum Renderer {
             let bitmap = CGContext(
               data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
-          else { throw Problem("无法分配灰度图像内存") }
+          else { throw Problem(tr("Not enough memory for grayscale conversion.")) }
           bitmap.scaleBy(x: s, y: s)
           try draw(bitmap, docs, face, o)
           if o.color == 2, let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) {
             for i in 0..<(w * h) { bytes[i] = bytes[i] < 152 ? 0 : 255 }
           }
-          guard let image = bitmap.makeImage() else { throw Problem("灰度转换失败") }
+          guard let image = bitmap.makeImage() else {
+            throw Problem(tr("Grayscale conversion failed."))
+          }
           out.draw(image, in: box)
         } else {
           try draw(out, docs, face, o)
@@ -210,10 +238,10 @@ enum Renderer {
     }
     for (index, r) in zip(face.pages, o.slots) {
       guard let p = docs[face.doc].document.page(at: index) else {
-        throw Problem("无法读取第 \(index+1) 页")
+        throw Problem(tr("Could not read page %@.", index + 1))
       }
       let b = p.bounds(for: .cropBox)
-      guard b.width > 0, b.height > 0 else { throw Problem("原稿页面尺寸异常") }
+      guard b.width > 0, b.height > 0 else { throw Problem(tr("Invalid source page size.")) }
       let turn = o.up > 1 && (r.width > r.height) != (b.width > b.height)
       let sx = (turn ? r.height : r.width) / b.width
       let sy = (turn ? r.width : r.height) / b.height
@@ -245,12 +273,12 @@ enum PageRanges {
       let numbers = pair.map { $0.trimmingCharacters(in: .whitespaces) }
       guard (1...2).contains(numbers.count), let a = Int(numbers[0]), let b = Int(numbers.last!)
       else {
-        throw Problem("请填写页码范围，例如 2-5, 8, 11-13。")
+        throw Problem(tr("Enter page numbers or ranges, such as 2-5, 8, 11-13."))
       }
       guard a > 0 && b > 0 && a <= total && b <= total else {
-        throw Problem("页码须在 1 至 \(total) 之间。")
+        throw Problem(tr("Enter page numbers from 1 to %@.", total))
       }
-      guard a <= b else { throw Problem("起始页不能大于结束页。") }
+      guard a <= b else { throw Problem(tr("The first page cannot exceed the last page.")) }
       result.insert(integersIn: (a - 1)..<b)
     }
     return result
@@ -258,6 +286,6 @@ enum PageRanges {
   static func label(_ pages: [Int]) -> String {
     IndexSet(pages).rangeView.map { r in
       r.count == 1 ? String(r.lowerBound + 1) : "\(r.lowerBound+1)–\(r.upperBound)"
-    }.joined(separator: "、")
+    }.joined(separator: AppLanguage.isEnglish ? ", " : "、")
   }
 }

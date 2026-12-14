@@ -7,15 +7,19 @@ import UniformTypeIdentifiers
   var body: some Scene {
     Window("TankPrint", id: "studio") {
       StudioView(s: s)
+        .environment(\.locale, Locale(identifier: s.language.code))
         .onOpenURL { url in s.load([url], external: true) }
-        .frame(minWidth: s.quick ? 705 : 900, minHeight: 620)
+        .frame(
+          minWidth: s.language.code == "en" ? (s.quick ? 775 : 950) : (s.quick ? 705 : 900),
+          minHeight: 620)
     }.defaultSize(width: 1060, height: 735)
       .commands {
         CommandGroup(replacing: .newItem) {
-          Button("打开文件…") { s.open() }.keyboardShortcut("o").disabled(s.busy || s.back != nil)
+          Button(tr("Open Files…")) { s.open() }.keyboardShortcut("o").disabled(
+            s.busy || s.back != nil)
         }
         CommandGroup(replacing: .printItem) {
-          Button("打印…") { s.confirm = true }.keyboardShortcut("p").disabled(
+          Button(tr("Print…")) { s.confirm = true }.keyboardShortcut("p").disabled(
             !s.canSubmit || s.busy || s.back != nil)
         }
       }
@@ -29,7 +33,12 @@ final class FormState: ObservableObject {
 struct StudioView: View {
   @ObservedObject var s: Studio
   @StateObject private var form = FormState()
-  let nav = ["文档打印", "打印预设", "打印任务", "打印机", "诊断工具", "设置"]
+  var nav: [String] {
+    [
+      tr("Print Documents"), tr("Presets"), tr("Print Jobs"), tr("Printers"), tr("Diagnostics"),
+      tr("Settings"),
+    ]
+  }
   let icons = [
     "doc.on.doc", "slider.horizontal.3", "list.bullet.rectangle", "printer", "waveform.path.ecg",
     "gearshape",
@@ -39,15 +48,20 @@ struct StudioView: View {
       HStack(spacing: 0) {
         if !s.quick {
           List(selection: $s.tab) {
-            Section("工作区") { ForEach(0..<3) { i in Label(nav[i], systemImage: icons[i]).tag(i) } }
-            Section("设备") { ForEach(3..<6) { i in Label(nav[i], systemImage: icons[i]).tag(i) } }
+            Section(tr("Workspace")) {
+              ForEach(0..<3) { i in Label(nav[i], systemImage: icons[i]).tag(i) }
+            }
+            Section(tr("Devices")) {
+              ForEach(3..<6) { i in Label(nav[i], systemImage: icons[i]).tag(i) }
+            }
           }.listStyle(.sidebar).frame(width: 156)
           Divider()
         }
         if s.tab == 0 || s.quick {
           preview
           Divider()
-          settings.frame(width: s.quick ? 282 : 310)
+          settings.frame(
+            width: s.language.code == "en" ? (s.quick ? 322 : 348) : (s.quick ? 282 : 310))
         } else {
           other.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -56,24 +70,27 @@ struct StudioView: View {
       HStack {
         if s.busy { ProgressView().controlSize(.small) }
         if s.back != nil {
-          Label("等正面全部出纸，按校准方向放回整叠纸。确认后发送背面。", systemImage: "rectangle.portrait.rotate")
+          Label(
+            tr(
+              "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
+            ), systemImage: "rectangle.portrait.rotate")
           Spacer()
-          Button("放弃背面") { form.stopping = true }
-          Button("已翻纸，打印背面") { s.printJob() }.buttonStyle(.borderedProminent)
+          Button(tr("Skip Backs")) { form.stopping = true }
+          Button(tr("Print Backs")) { s.printJob() }.buttonStyle(.borderedProminent)
         } else {
           Text(s.note).foregroundStyle(.secondary).lineLimit(2)
           Spacer()
           if s.tab == 0 || s.quick {
             Text(s.summary).monospacedDigit()
             if s.quick {
-              Button("取消") {
+              Button(tr("Cancel")) {
                 s.docs = []
                 s.quick = false
                 s.note = ""
               }
             }
-            Button("导出 PDF…") { s.exportPDF() }.disabled(!s.canPrint)
-            Button("打印…") { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
+            Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
+            Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
               !s.canSubmit)
           }
         }
@@ -86,22 +103,22 @@ struct StudioView: View {
         s.refreshPrinters(automatic: true)
       }
     }
-    .navigationTitle(s.quick ? "快速打印" : nav[s.tab])
+    .navigationTitle(s.quick ? tr("Quick Print") : nav[s.tab])
     .toolbar {
       ToolbarItemGroup {
         Button {
           s.open()
         } label: {
-          Label("打开", systemImage: "folder")
+          Label(tr("Open"), systemImage: "folder")
         }.disabled(s.busy || s.back != nil)
         if !s.quick {
           Button {
             s.showFiles = true
           } label: {
-            Label("文件队列 (\(s.docs.count))", systemImage: "list.number")
+            Label(tr("Files (%@)", s.docs.count), systemImage: "list.number")
           }.disabled(s.busy || s.back != nil)
         }
-        Button(s.quick ? "控制中心" : "快速打印") {
+        Button(s.quick ? tr("Control Center") : tr("Quick Print")) {
           s.tab = 0
           s.quick.toggle()
         }
@@ -111,38 +128,46 @@ struct StudioView: View {
     .alert(
       "TankPrint", isPresented: Binding(get: { !s.error.isEmpty }, set: { if !$0 { s.error = "" } })
     ) {
-      Button("好") { s.error = "" }
+      Button(tr("OK")) { s.error = "" }
     } message: {
       Text(s.error)
     }
-    .alert("保存为新预设", isPresented: $s.savePreset) {
-      TextField("预设名称", text: $form.name)
-      Button("取消", role: .cancel) {}
-      Button("保存") {
+    .alert(tr("Save as New Preset"), isPresented: $s.savePreset) {
+      TextField(tr("Preset name"), text: $form.name)
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Save")) {
         let n = form.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if n.isEmpty || s.presets.contains(where: { $0.name == n }) {
-          s.error = "请输入不重复的预设名称。"
+        if n.isEmpty || s.presets.contains(where: { $0.name == n || $0.displayName == n }) {
+          s.error = tr("Enter a unique preset name.")
           return
         }
         s.presets.append(Preset(name: n, settings: s.o))
       }
     }
-    .alert("放弃尚未发送的背面？", isPresented: $form.stopping) {
-      Button("放弃", role: .destructive) {
+    .alert(tr("Discard the unprinted backs?"), isPresented: $form.stopping) {
+      Button(tr("Discard"), role: .destructive) {
         s.back = nil
-        s.note = "背面未发送"
+        s.note = tr("Backs not sent")
       }
-      Button("返回", role: .cancel) {}
+      Button(tr("Go Back"), role: .cancel) {}
     }
-    .alert("发送至 \(s.printerTitle)？", isPresented: $s.confirm) {
-      Button("取消", role: .cancel) {}
-      Button("确认打印") { s.printJob() }
+    .alert(tr("Print to %@?", s.printerTitle), isPresented: $s.confirm) {
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Print")) { s.printJob() }
     } message: {
       Text(
-        (s.pageMode == .ranges ? "页码范围：\(s.rangeText)\n" : "")
-          + "\(s.summary) · 每面 \(s.o.up) 页\n\(Options.papers[s.o.paper]) · \(Options.colors[s.o.color]) · \(Options.duplex[s.o.duplex])\n\(s.queue) · \(s.deviceState.label)\n"
-          + (s.deviceState == .unreachable ? "当前无法连接，任务可能留在系统队列。\n" : "")
-          + (s.plan.backs.isEmpty ? "将提交真实打印任务。" : "将先发送正面。建议先用两张纸确认进纸方向与背面顺序。"))
+        (s.pageMode == .ranges ? tr("Page range: %@\n", s.rangeText) : "")
+          + tr(
+            "%@ · %@ per side\n%@ · %@ · %@\n%@ · %@\n", s.summary, s.o.up,
+            Options.papers[s.o.paper], Options.colors[s.o.color], Options.duplex[s.o.duplex],
+            s.queue, s.deviceState.label)
+          + (s.deviceState == .unreachable
+            ? tr("The printer is unreachable. The job may stay in the queue.\n") : "")
+          + (s.plan.backs.isEmpty
+            ? tr("This will send a print job to the printer.")
+            : tr(
+              "The fronts will print first. Test with two sheets to check feed direction and page order."
+            )))
     }
   }
   var preview: some View {
@@ -194,9 +219,9 @@ struct StudioView: View {
           }
         }.buttonStyle(.borderless)
         Text(
-          "原稿第 \(PageRanges.label(f.pages)) 页 · 每面 \(s.o.up) 页"
+          tr("Source: %@ · %@ per side", PageRanges.label(f.pages), s.o.up)
             + (s.o.duplex == 0 || s.only
-              ? "" : (!s.isBack ? " · 正面" : " · 背面"))
+              ? "" : (!s.isBack ? tr(" · Front") : tr(" · Back")))
         ).foregroundStyle(.secondary)
       } else if let issue = s.rangeError {
         Spacer()
@@ -206,11 +231,12 @@ struct StudioView: View {
         Spacer()
         Image(systemName: "doc.badge.plus").font(.system(size: 48, weight: .light)).foregroundStyle(
           .tint)
-        Text("拖入 Word、PDF 或图片").font(.title2)
-        Text("DOCX（Word 或 LibreOffice）、PDF、JPEG、PNG、HEIC、TIFF").foregroundStyle(.secondary)
+        Text(tr("Drop a Word document, PDF or image")).font(.title2)
+        Text(tr("DOCX (Word or LibreOffice), PDF, JPEG, PNG, HEIC, TIFF")).foregroundStyle(
+          .secondary)
         HStack {
-          Button("打开文件…") { s.open() }.buttonStyle(.borderedProminent)
-          Button("查看 32 页样稿") { s.sample() }
+          Button(tr("Open Files…")) { s.open() }.buttonStyle(.borderedProminent)
+          Button(tr("Try 32-Page Sample")) { s.sample() }
         }
         Spacer()
       }
@@ -238,14 +264,21 @@ struct StudioView: View {
   @ViewBuilder var printerControls: some View {
     Picker(selection: Binding(get: { s.queue }, set: { s.selectPrinter($0) })) {
       if s.printer == nil {
-        Text(s.queue.isEmpty ? (s.refreshing ? "查找打印机…" : "未发现打印机") : "所选队列不可用").tag(s.queue)
+        Text(
+          s.queue.isEmpty
+            ? (s.refreshing ? tr("Finding printers…") : tr("No printers found"))
+            : tr("Queue unavailable")
+        ).tag(s.queue)
       }
       ForEach(s.printers) { p in
-        Text(p.title + (p.available ? "" : " · " + p.queueStatus) + (p.isDefault ? "（默认）" : ""))
-          .tag(p.id)
+        Text(
+          p.title + (p.available ? "" : " · " + p.queueStatus)
+            + (p.isDefault ? tr(" (default)") : "")
+        )
+        .tag(p.id)
       }
     } label: {
-      Label("打印机", systemImage: "printer.fill")
+      Label(tr("Printers"), systemImage: "printer.fill")
     }
     .disabled(s.printers.isEmpty)
     .help(s.queue)
@@ -255,7 +288,10 @@ struct StudioView: View {
         Text(s.deviceState.label).font(.callout)
         if !p.available { Text(p.queueStatus).font(.caption).foregroundStyle(.orange) }
       } else {
-        Text(s.refreshing ? "正在读取系统队列…" : "请在系统设置中检查打印机").font(.caption)
+        Text(
+          s.refreshing
+            ? tr("Loading print queues…") : tr("Check Printers & Scanners in System Settings.")
+        ).font(.caption)
       }
       Spacer()
       Button {
@@ -263,7 +299,7 @@ struct StudioView: View {
       } label: {
         Image(systemName: "arrow.clockwise")
       }
-      .buttonStyle(.borderless).disabled(s.refreshing).help("刷新打印机和在线状态")
+      .buttonStyle(.borderless).disabled(s.refreshing).help(tr("Refresh printers and status"))
     }
   }
   var settings: some View {
@@ -271,77 +307,95 @@ struct StudioView: View {
       Section {
         printerControls
         Picker(
-          "预设",
+          tr("Preset"),
           selection: Binding(
             get: { s.selection },
-            set: { n in if let p = s.presets.first(where: { $0.name == n }) { s.o = p.settings } })
+            set: { n in
+              if let p = s.presets.first(where: { $0.name == n }) {
+                s.o = p.settings
+              }
+            })
         ) {
-          if s.selection == "" { Text("自定义").tag("") }
-          ForEach(s.presets) { p in Text(p.name).tag(p.name) }
+          if s.selection == "" { Text(tr("Custom")).tag("") }
+          ForEach(s.presets) { p in Text(p.displayName).tag(p.name) }
         }
-        Stepper("份数    \(s.copies)", value: $s.copies, in: 1...99)
-        Picker("页码", selection: $s.pageMode) {
-          Text("全部文件").tag(PageMode.all)
-          Text("指定一页").tag(PageMode.single)
-          Text("指定页码范围").tag(PageMode.ranges)
+        Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...99)
+        Picker(tr("Pages"), selection: $s.pageMode) {
+          Text(tr("All files")).tag(PageMode.all)
+          Text(tr("Single page")).tag(PageMode.single)
+          Text(tr("Page range")).tag(PageMode.ranges)
         }
         if s.pageMode == .ranges {
-          TextField("范围", text: $s.rangeText, prompt: Text("2-5, 8, 11-13")).textFieldStyle(
+          TextField(tr("Range"), text: $s.rangeText, prompt: Text("2-5, 8, 11-13")).textFieldStyle(
             .roundedBorder)
-          Text(s.docs.count > 1 ? "按队列连续编号，共 \(s.total) 页。重复页只打印一次。" : "共 \(s.total) 页，可用逗号分隔多个范围。")
-            .font(.caption).foregroundStyle(.secondary)
+          Text(
+            s.docs.count > 1
+              ? tr("Pages 1–%@ span all files in order. Each page prints once.", s.total)
+              : tr("Pages 1–%@. Separate ranges with commas.", s.total)
+          )
+          .font(.caption).foregroundStyle(.secondary)
           if let issue = s.rangeError { Text(issue).font(.caption).foregroundStyle(.red) }
         }
       }
       Section {
-        pick("纸张", \.paper, Options.papers)
-        pick("介质", \.medium, Options.media)
-        pick("质量", \.quality, Options.quality)
-        pick("颜色", \.color, Options.colors)
+        pick(tr("Paper size"), \.paper, Options.papers)
+        pick(tr("Media"), \.medium, Options.media)
+        pick(tr("Quality"), \.quality, Options.quality)
+        pick(tr("Color"), \.color, Options.colors)
         if [1, 2].contains(s.o.color) {
-          Text("请求单色输出，实际用墨待验证。").font(.caption).foregroundStyle(.secondary)
+          Text(tr("Monochrome requested. Black ink alone is not guaranteed.")).font(.caption)
+            .foregroundStyle(.secondary)
         }
       }
       Section {
-        Picker("方向", selection: $s.o.landscape) {
-          Text("纵向").tag(false)
-          Text("横向").tag(true)
+        Picker(tr("Orientation"), selection: $s.o.landscape) {
+          Text(tr("Portrait")).tag(false)
+          Text(tr("Landscape")).tag(true)
         }
-        pick("单双面", \.duplex, Options.duplex)
+        pick(tr("Sides"), \.duplex, Options.duplex)
       }
       Section {
-        DisclosureGroup("高级设置", isExpanded: $s.advanced) {
-          Picker("每面页数", selection: $s.o.up) {
-            ForEach(Options.per, id: \.self) { n in Text("\(n) 页").tag(n) }
+        DisclosureGroup(tr("Advanced"), isExpanded: $s.advanced) {
+          Picker(tr("Pages per side"), selection: $s.o.up) {
+            ForEach(Options.per, id: \.self) { n in Text(tr("Pages per side count", n)).tag(n) }
           }
           if s.o.up == 1 {
-            pick("缩放", \.fit, ["适合页面", "原始尺寸", "填满页面"])
+            pick(tr("Scaling"), \.fit, [tr("Fit to page"), tr("Actual size"), tr("Fill page")])
           } else {
-            Picker("缩放", selection: Binding(get: { s.o.fit == 2 ? 2 : 0 }, set: { s.o.fit = $0 })) {
-              Text("适合单格").tag(0)
-              Text("填满单格").tag(2)
+            Picker(
+              tr("Scaling"),
+              selection: Binding(get: { s.o.fit == 2 ? 2 : 0 }, set: { s.o.fit = $0 })
+            ) {
+              Text(tr("Fit to cell")).tag(0)
+              Text(tr("Fill cell")).tag(2)
             }
           }
-          pick("分辨率请求", \.resolution, ["自动", "300 dpi", "600 dpi", "1200 dpi"])
-          pick("内容优化", \.optimize, ["自动", "文字", "图形", "图文混排", "照片"])
-          pick("渲染意图", \.intent, ["自动", "感知"])
-          Toggle("显示排版边界", isOn: $s.boundary)
-          if s.o.resolution == 3 { Text("1200 dpi 仅为请求，URF 首选输入为 600 dpi。").font(.caption) }
+          pick(tr("Resolution"), \.resolution, [tr("Auto"), "300 dpi", "600 dpi", "1200 dpi"])
+          pick(
+            tr("Optimize for"), \.optimize,
+            [tr("Auto"), tr("Text"), tr("Graphics"), tr("Text and graphics"), tr("Photo")])
+          pick(tr("Rendering intent"), \.intent, [tr("Auto"), tr("Perceptual")])
+          Toggle(tr("Show layout guides"), isOn: $s.boundary)
+          if s.o.resolution == 3 {
+            Text(tr("1200 dpi is a request. The preferred URF input is 600 dpi.")).font(.caption)
+          }
         }
       }
       HStack {
-        Button("存为预设…") {
+        Button(tr("Save Preset…")) {
           form.name = ""
           s.savePreset = true
         }
         Spacer()
-        Button("恢复默认") { s.o = s.presets.first { $0.name == s.defaultName }?.settings ?? Options() }
+        Button(tr("Restore Defaults")) {
+          s.o = s.presets.first { $0.name == s.defaultName }?.settings ?? Options()
+        }
       }
     }.formStyle(.grouped)
   }
   var fileList: some View {
     VStack {
-      Text("打印顺序").font(.title2)
+      Text(tr("Print Order")).font(.title2)
       List {
         ForEach(s.docs.indices, id: \.self) { i in
           HStack {
@@ -352,7 +406,7 @@ struct StudioView: View {
               }
             }
             Spacer()
-            Text("\(s.docs[i].document.pageCount) 页")
+            Text(tr("Pages: %@", s.docs[i].document.pageCount))
             Button {
               s.docs.swapAt(i, i - 1)
               s.index = 0
@@ -375,9 +429,9 @@ struct StudioView: View {
         }
       }
       HStack {
-        Button("添加…") { s.open() }
+        Button(tr("Add…")) { s.open() }
         Spacer()
-        Button("完成") { s.showFiles = false }.keyboardShortcut(.defaultAction)
+        Button(tr("Done")) { s.showFiles = false }.keyboardShortcut(.defaultAction)
       }
     }.padding().frame(width: 480, height: 360)
   }
@@ -388,9 +442,11 @@ struct StudioView: View {
         ForEach(s.presets) { p in
           HStack {
             VStack(alignment: .leading) {
-              Text(p.name).font(.headline)
+              Text(p.displayName).font(.headline)
               Text(
-                "\(Options.colors[p.settings.color]) · \(Options.quality[p.settings.quality]) · 每面 \(p.settings.up) 页"
+                tr(
+                  "%@ · %@ · %@ per side", Options.colors[p.settings.color],
+                  Options.quality[p.settings.quality], p.settings.up)
               ).foregroundStyle(.secondary)
             }
             Spacer()
@@ -398,7 +454,7 @@ struct StudioView: View {
               s.defaultName = p.name
             } label: {
               Image(systemName: s.defaultName == p.name ? "star.fill" : "star")
-            }.help("设为默认")
+            }.help(tr("Set as default"))
             if !Preset.standard.contains(where: { $0.name == p.name }) {
               Button {
                 s.presets.removeAll { $0.name == p.name }
@@ -407,7 +463,7 @@ struct StudioView: View {
                 Image(systemName: "trash")
               }
             }
-            Button("应用") {
+            Button(tr("Apply")) {
               s.o = p.settings
               s.tab = 0
             }
@@ -416,23 +472,24 @@ struct StudioView: View {
       }
     case 2:
       List {
-        Text("当前队列 · \(s.printerTitle)")
-        Text("本次会话的提交记录 · 出纸状态请查看系统打印队列").foregroundStyle(.secondary)
+        Text(tr("Current queue · %@", s.printerTitle))
+        Text(tr("Jobs submitted this session. Check the system queue for progress."))
+          .foregroundStyle(.secondary)
         ForEach(s.history.indices, id: \.self) { i in Text(s.history[i]).textSelection(.enabled) }
-        Button("刷新系统队列") {
+        Button(tr("Refresh Queue")) {
           s.attempt {
             s.report = try Spool.run("lpstat", ["-o", s.queue])
-            if s.report.isEmpty { s.report = "没有待处理任务" }
+            if s.report.isEmpty { s.report = tr("No pending jobs") }
           }
         }.disabled(s.printer == nil)
         Text(s.report).textSelection(.enabled)
       }
     case 3, 4:
       Form {
-        Section("当前打印机") {
+        Section(tr("Selected Printer")) {
           printerControls
           Text(s.queue)
-          Button("读取系统队列与打印选项") {
+          Button(tr("Read Queue and Print Options")) {
             s.attempt {
               s.report =
                 try Spool.run("lpstat", ["-p", s.queue]) + "\n"
@@ -442,9 +499,9 @@ struct StudioView: View {
           Text(s.report).textSelection(.enabled)
         }
         if s.tab == 4 {
-          Section("离线检查") {
-            Button("添加 32 页拼版测试样稿") { s.sample() }
-            Button("导出诊断记录…") {
+          Section(tr("Offline Checks")) {
+            Button(tr("Add 32-Page Sample")) { s.sample() }
+            Button(tr("Export Diagnostics…")) {
               let p = NSSavePanel()
               p.allowedContentTypes = [.plainText]
               p.nameFieldStringValue = "TankPrint-Diagnostics.txt"
@@ -452,7 +509,7 @@ struct StudioView: View {
                 s.attempt {
                   try
                     ([
-                      "TankPrint 0.4", s.printerTitle, s.queue, s.deviceState.label,
+                      "TankPrint 0.5", s.printerTitle, s.queue, s.deviceState.label,
                       "N-up: \(s.o.up)",
                     ] + s.o.arguments)
                     .joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8)
@@ -460,7 +517,7 @@ struct StudioView: View {
               }
             }
           }
-          Section("拟提交的 CUPS 参数 · 未验证设备是否执行") {
+          Section(tr("Requested CUPS options · Device behavior unverified")) {
             Text(s.o.arguments.joined(separator: "\n")).font(.system(.body, design: .monospaced))
               .textSelection(.enabled)
           }
@@ -468,28 +525,46 @@ struct StudioView: View {
       }.formStyle(.grouped)
     default:
       Form {
-        Section("DOCX 文档渲染") {
-          Picker("首选引擎", selection: $s.engine) {
+        Section("Language / 语言") {
+          Picker(tr("Interface language"), selection: $s.language) {
+            Text(tr("System default")).tag(AppLanguage.system)
+            Text("简体中文").tag(AppLanguage.chinese)
+            Text("English").tag(AppLanguage.english)
+          }
+        }
+        Section(tr("DOCX Rendering")) {
+          Picker(tr("Preferred engine"), selection: $s.engine) {
             ForEach(DocumentEngine.allCases, id: \.self) { v in Text(v.rawValue).tag(v) }
           }
           LabeledContent(
             "Microsoft Word",
             value: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.Word")
-              == nil ? "未找到" : "已安装")
-          LabeledContent("LibreOffice", value: LibreOffice.executable == nil ? "未找到" : "已安装")
-          Text("设置仅影响下次导入。Word 转换失败时会询问是否使用 LibreOffice。不同引擎的排版可能有差异，打印前请核对分页。").font(.callout)
+              == nil ? tr("Not found") : tr("Installed"))
+          LabeledContent(
+            "LibreOffice", value: LibreOffice.executable == nil ? tr("Not found") : tr("Installed"))
+          Text(
+            tr(
+              "Applies to future imports. If Word fails, you can switch to LibreOffice. Check page breaks before printing."
+            )
+          ).font(.callout)
             .foregroundStyle(.secondary)
         }
-        Section("手动双面") {
-          Toggle("第二趟逆序打印", isOn: $s.reverse)
-          Text("先用四页样稿试印。若第 1 页背面为第 4 页，请切换此项。短边装订会将背面旋转 180°。")
+        Section(tr("Manual Duplex")) {
+          Toggle(tr("Reverse the second pass"), isOn: $s.reverse)
+          Text(
+            tr(
+              "Test with four pages. Toggle this if page 4 prints behind page 1. Short-edge binding rotates the backs by 180°."
+            ))
         }
-        Section("系统打印入口") {
-          Button("添加到 macOS 打印对话框的 PDF 菜单") { s.service() }
-          Text("会在当前用户的 PDF Services 文件夹中创建应用别名。请先确定应用的存放位置。")
+        Section(tr("System Print Menu")) {
+          Button(tr("Add TankPrint to the PDF Menu")) { s.service() }
+          Text(
+            tr(
+              "Creates an alias in your PDF Services folder. Move the app to its permanent location first."
+            ))
         }
-        Section("打印预设") {
-          Button("导出预设…") {
+        Section(tr("Presets")) {
+          Button(tr("Export Presets…")) {
             let p = NSSavePanel()
             p.allowedContentTypes = [.json]
             p.nameFieldStringValue = "TankPrint.json"
@@ -497,14 +572,14 @@ struct StudioView: View {
               s.attempt { try JSONEncoder().encode(s.presets).write(to: u, options: .atomic) }
             }
           }
-          Button("导入预设（跳过重名）…") {
+          Button(tr("Import Presets (Skip Duplicates)…")) {
             let p = NSOpenPanel()
             p.allowedContentTypes = [.json]
             if p.runModal() == .OK, let u = p.url {
               s.attempt {
                 let ps = try JSONDecoder().decode([Preset].self, from: Data(contentsOf: u))
                 guard ps.allSatisfy({ $0.settings.valid && !$0.name.isEmpty }) else {
-                  throw Problem("预设参数无效")
+                  throw Problem(tr("Invalid preset settings."))
                 }
                 for v in ps where !s.presets.contains(where: { $0.name == v.name }) {
                   s.presets.append(v)
@@ -559,7 +634,9 @@ struct SheetPreview: View {
     }.task {
       do {
         let data = try Renderer.pdf([doc], [Face(0, pages)], options, preview: true)
-        guard let pdf = PDFDocument(data: data) else { throw Problem("预览生成失败") }
+        guard let pdf = PDFDocument(data: data) else {
+          throw Problem(tr("Could not generate a preview."))
+        }
         state.page = pdf
       } catch { state.problem = error.localizedDescription }
     }

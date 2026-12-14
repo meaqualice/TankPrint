@@ -15,7 +15,9 @@ enum Spool {
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0 else { throw Problem(text.isEmpty ? "打印服务不可用" : text) }
+    guard p.terminationStatus == 0 else {
+      throw Problem(text.isEmpty ? tr("Printing service unavailable") : text)
+    }
     return text
   }
   static func arguments(queue: String, file: URL, options: Options) -> [String] {
@@ -25,7 +27,10 @@ enum Spool {
   }
   static func send(_ data: Data, _ o: Options, queue: String) throws -> String {
     guard PrinterService.list().contains(where: { $0.id == queue && $0.available }) else {
-      throw Problem("所选打印队列已移除、停用或不接收任务，请检查系统打印设置。")
+      throw Problem(
+        tr(
+          "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
+        ))
     }
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(
@@ -38,6 +43,13 @@ enum Spool {
 }
 
 @MainActor final class Studio: ObservableObject {
+  @Published var language = AppLanguage.current {
+    didSet {
+      UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.key)
+      note = ""
+      report = ""
+    }
+  }
   @Published var printers: [Printer] = []
   @Published private(set) var queue = UserDefaults.standard.string(forKey: "printQueue") ?? ""
   @Published var deviceState: DeviceState = .checking
@@ -45,7 +57,7 @@ enum Spool {
   private var generation = 0
   private var backQueue = ""
   var printer: Printer? { printers.first { $0.id == queue } }
-  var printerTitle: String { printer?.title ?? "未选择打印机" }
+  var printerTitle: String { printer?.title ?? tr("No printer selected") }
   var canSubmit: Bool { canPrint && printer?.available == true && deviceState != .refusing }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
@@ -160,22 +172,26 @@ enum Spool {
   }
   var selection: String { presets.first { $0.settings == o }?.name ?? "" }
   var summary: String {
-    if let chosen { return "已选 \(chosen.count) 页 · \(copies) 份 · \(plan.fronts.count) 张纸" }
-    return "\(only ? 1:docs.count) 个文件 · \(copies) 份 · \(plan.fronts.count) 张纸"
+    if let chosen {
+      return tr(
+        "Selected pages: %@ · Copies: %@ · Sheets: %@", chosen.count, copies, plan.fronts.count)
+    }
+    return tr(
+      "Files: %@ · Copies: %@ · Sheets: %@", only ? 1 : docs.count, copies, plan.fronts.count)
   }
   func attempt(_ block: () throws -> Void) {
     do { try block() } catch { self.error = error.localizedDescription }
   }
   func load(_ urls: [URL], external: Bool = false) {
     guard !busy && back == nil else {
-      error = "请先完成当前打印任务。"
+      error = tr("Finish the current print job first.")
       return
     }
     let word = urls.contains { $0.pathExtension.lowercased() == "docx" }
     if word {
       busy = true
       showFiles = false
-      note = "正在检查 DOCX 文档…"
+      note = tr("Checking DOCX files…")
       let preferred = engine
       Task {
         defer { busy = false }
@@ -184,7 +200,7 @@ enum Spool {
         do {
           for (i, url) in urls.enumerated() {
             if url.pathExtension.lowercased() == "docx" {
-              note = "\(preferred.rawValue) 转换中（\(i+1)/\(urls.count)）"
+              note = tr("Converting with %@ (%@/%@)", preferred.rawValue, i + 1, urls.count)
               let result: WordResult
               do {
                 result = try await Task.detached {
@@ -193,20 +209,26 @@ enum Spool {
               } catch let error as WordExportFailure {
                 guard LibreOffice.executable != nil else { throw error }
                 let alert = NSAlert()
-                alert.messageText = "改用 LibreOffice 打开《\(url.lastPathComponent)》？"
-                alert.informativeText = error.reason + "\n\n仅本文件切换引擎，分页和排版可能变化。请在打印前检查预览。"
-                alert.addButton(withTitle: "使用 LibreOffice")
-                alert.addButton(withTitle: "取消导入").keyEquivalent = "\u{1b}"
+                alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
+                alert.informativeText =
+                  error.reason
+                  + tr(
+                    "\n\nThis changes the engine for this file only. Layout and page breaks may differ. Check the preview before printing."
+                  )
+                alert.addButton(withTitle: tr("Use LibreOffice"))
+                alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
                 guard alert.runModal() == .alertFirstButtonReturn else {
-                  note = "已取消本批导入"
+                  note = tr("Batch import canceled")
                   return
                 }
-                note = "正在使用 LibreOffice 转换…"
+                note = tr("Converting with LibreOffice…")
                 result = try await Task.detached {
                   try WordConverter.shared.convert(url, engine: .libre)
                 }.value
               }
-              guard let pdf = PDFDocument(data: result.pdf) else { throw Problem("无法读取转换结果。") }
+              guard let pdf = PDFDocument(data: result.pdf) else {
+                throw Problem(tr("Could not read the converted file."))
+              }
               var source = Source(pdf, name: url.lastPathComponent)
               source.word = result.reference
               added.append(source)
@@ -216,11 +238,14 @@ enum Spool {
             }
           }
           accept(added, external: external)
-          note = hits > 0 ? "已复用 \(hits) 份 DOCX 缓存" : "DOCX 转换完成"
-          if added.contains(where: { $0.word?.engine == .libre }) { note = "LibreOffice · 请核对分页" }
+          note =
+            hits > 0 ? tr("Cached DOCX files reused: %@", hits) : tr("DOCX conversion complete")
+          if added.contains(where: { $0.word?.engine == .libre }) {
+            note = tr("LibreOffice · Check page breaks")
+          }
         } catch {
           self.error = error.localizedDescription
-          note = "导入未完成"
+          note = tr("Import incomplete")
         }
       }
       return
@@ -260,7 +285,7 @@ enum Spool {
       var box = CGRect(x: 0, y: 0, width: 595, height: 842)
       let data = NSMutableData()
       guard let ctx = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil) else {
-        throw Problem("无法创建样稿")
+        throw Problem(tr("Could not create the sample."))
       }
       for i in 1...32 {
         ctx.beginPDFPage(nil)
@@ -275,8 +300,8 @@ enum Spool {
             ])
         }
         text("COASTAL     /     FIELD NOTES                                     VOL.  01", 772, 14)
-        text("海岸观察手记", 675, 46)
-        text(String(format: "岛屿与潮汐    /    第 %02d 页", i), 627, 18)
+        text(tr("Coastal Field Notes"), 675, 46)
+        text(String(format: tr("Islands and Tides    /    Page %02d"), i), 627, 18)
         ctx.saveGState()
         ctx.clip(to: CGRect(x: 42, y: 195, width: 511, height: 396))
         let grad = CGGradient(
@@ -302,7 +327,7 @@ enum Spool {
           ctx.fillPath()
         }
         ctx.restoreGState()
-        text("沿着岸线，观察海面、山脊与天空之间变化的光影。", 123, 17)
+        text(tr("Light shifts across the water, the ridgeline and the sky."), 123, 17)
         text(
           String(
             format:
@@ -312,11 +337,13 @@ enum Spool {
         ctx.endPDFPage()
       }
       ctx.closePDF()
-      guard let pdf = PDFDocument(data: data as Data) else { throw Problem("样稿生成失败") }
+      guard let pdf = PDFDocument(data: data as Data) else {
+        throw Problem(tr("Could not generate the sample."))
+      }
       pageMode = .all
       rangeText = ""
       index = faces.count
-      docs.append(Source(pdf, name: "海岸观察手记.pdf"))
+      docs.append(Source(pdf, name: tr("Coastal Field Notes.pdf")))
       tab = 0
 
     }
@@ -330,12 +357,12 @@ enum Spool {
     attempt {
       let output = only ? plan.fronts.prefix(1).map { $0 } : faces
       try Renderer.pdf(docs, output, o).write(to: url, options: .atomic)
-      note = "已导出一份按阅读顺序拼版的 PDF"
+      note = tr("Exported one PDF in reading order")
     }
   }
   func printJob() {
     guard !busy, back != nil || canSubmit else {
-      error = "请先选择可用的打印队列。"
+      error = tr("Select an available print queue first.")
       return
     }
     let target = back == nil ? queue : backQueue
@@ -344,7 +371,7 @@ enum Spool {
     let opts = pending == nil ? o : lockedOptions
     let job = plan
     let sources = docs
-    note = "正在准备打印…"
+    note = tr("Preparing to print…")
     Task {
       do {
         let result = try await Task.detached(priority: .userInitiated) {
@@ -360,11 +387,11 @@ enum Spool {
         lockedOptions = opts
         backQueue = target
         back = result.1
-        note = "已提交至系统队列"
+        note = tr("Sent to print queue")
         history.insert(Date().formatted() + "  " + target + "  " + result.0, at: 0)
       } catch {
         self.error = error.localizedDescription
-        note = "提交失败，请检查系统队列后再试"
+        note = tr("Submission failed. Check the print queue before retrying.")
       }
       busy = false
     }
@@ -376,12 +403,12 @@ enum Spool {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       let target = folder.appendingPathComponent("TankPrint")
       guard !FileManager.default.fileExists(atPath: target.path) else {
-        throw Problem("已有同名入口，未覆盖。")
+        throw Problem(tr("A PDF menu item with that name already exists. It was left unchanged."))
       }
       let data = try Bundle.main.bundleURL.bookmarkData(
         options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
       try URL.writeBookmarkData(data, to: target)
-      note = "已添加 PDF 菜单入口"
+      note = tr("Added TankPrint to the PDF menu")
     }
   }
 }

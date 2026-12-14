@@ -6,14 +6,14 @@
 <key>CFBundleName</key><string>TankPrint</string>
 <key>CFBundleExecutable</key><string>TankPrint</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.4.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>查询所选局域网打印机是否在线及其工作状态。</string>
 <key>NSBonjourServices</key><array><string>_ipp._tcp</string><string>_ipps._tcp</string></array>
 <key>NSAppleEventsUsageDescription</key><string>通过 Microsoft Word 检查文档占用状态，将 DOCX 副本转换为本地打印 PDF。</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Word、PDF 和图片</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>

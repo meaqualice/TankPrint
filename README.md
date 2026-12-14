@@ -4,11 +4,17 @@
 
 TankPrint 是一款原生 macOS 打印工具，最初为 **HP Smart Tank 519** 开发。你可以把 PDF、图片和 DOCX 放进同一个队列，选择页码、调整每面页数、预览排版，再导出 PDF 或发送给系统打印机。
 
-**v0.4.0 · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
+**v0.5.0 · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
 
 TankPrint 使用 macOS 已安装的 CUPS 队列，无需替换 AirPrint 驱动。它可以选择其他打印机，但纸张、介质和高级参数主要围绕 Smart Tank 519 设计。项目独立开发，与 HP 无隶属关系。
 
 [快速开始](#快速开始) · [已实现功能](#已实现功能) · [已知限制](#已知限制) · [待办清单](#待办清单) · [参考项目](#参考项目)
+
+## 界面语言 · Language
+
+默认跟随 macOS。可在「设置 → Language / 语言 → 界面语言」选择简体中文或 English，切换后即时生效并记住选择。已有的预设名称和打印参数不会被改写。系统对话框和第三方应用返回的错误原文可能仍使用系统语言。
+
+TankPrint follows your macOS language by default. Go to **Settings → Language / 语言 → Interface language** to select English, Simplified Chinese or System default. Changes apply immediately and persist across launches. Custom preset names and print settings stay unchanged.
 
 ## 快速开始
 

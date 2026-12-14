@@ -1,0 +1,129 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="TankPrint 应用图标"></p>
+
+# TankPrint
+
+TankPrint 是一款原生 macOS 打印工具，最初为 **HP Smart Tank 519** 开发。你可以把 PDF、图片和 DOCX 放进同一个队列，选择页码、调整每面页数、预览排版，再导出 PDF 或发送给系统打印机。
+
+**v0.4.0 · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
+
+TankPrint 使用 macOS 已安装的 CUPS 队列，无需替换 AirPrint 驱动。它可以选择其他打印机，但纸张、介质和高级参数主要围绕 Smart Tank 519 设计。项目独立开发，与 HP 无隶属关系。
+
+[快速开始](#快速开始) · [已实现功能](#已实现功能) · [已知限制](#已知限制) · [待办清单](#待办清单) · [参考项目](#参考项目)
+
+## 快速开始
+
+在安装了 Xcode 和 macOS SDK 的 Mac 上构建。构建脚本使用当前机器的架构，生成带本地签名的应用，尚未公证。
+
+```sh
+git clone https://github.com/meaqualice/TankPrint.git
+cd TankPrint
+./build.sh
+open build/TankPrint.app
+```
+
+PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](https://www.microsoft.com/microsoft-365/word) 或 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/)。
+
+### 不耗纸试用
+
+1. 点击「查看 32 页样稿」，展开右侧「高级设置」。
+2. 将「每面页数」设为 8 或 16。32 页原稿分别排成 4 面或 2 面。
+3. 点击「导出 PDF」检查效果。导出按阅读顺序保留一份拼版结果，不包含手动双面第二趟的逆序、旋转和补白，也不会提交打印任务。
+
+下图为内置样稿经过应用渲染后的第一页。每面 8 页时，原稿旋转以利用横向单格。
+
+| 每面 8 页 · 2 列 × 4 行 | 每面 16 页 · 4 列 × 4 行 |
+| :---: | :---: |
+| ![每面 8 页的实际输出](docs/sample-8.png) | ![每面 16 页的实际输出](docs/sample-16.png) |
+
+## 已实现功能
+
+| 功能 | 当前支持 |
+| --- | --- |
+| 打印入口 | 独立控制中心、快速打印窗口、可选的 macOS 打印对话框 PDF 菜单入口 |
+| 文档队列 | 打开或拖入 PDF、DOCX、JPEG、PNG、HEIC、TIFF，添加、排序和移除文件 |
+| 页码选择 | 全部、指定一页、多段范围，如 `2-5, 8, 11-13`。支持中文逗号，按原稿顺序去重并检查越界 |
+| 排版与预览 | 横纵向、缩放、翻页、边界、用纸量估算，每面 1、2、4、8、16 页 |
+| 手动双面 | 长边或短边装订、奇数面补白、第二趟逆序、翻纸确认。两趟锁定同一队列 |
+| 打印参数 | A4、A4 无边距、A5、10 × 15 cm，五种介质，草稿、普通、高质量，分辨率请求、内容优化和渲染意图 |
+| 颜色处理 | 彩色、单色灰度、纯黑白二值化、混合灰度、自动灰度、自动 |
+| 预设 | 7 个内置预设，另存自定义预设、设为默认、删除自定义项、JSON 导入和导出 |
+| 打印机 | 切换并记住所选队列，区分设备在线状态与队列是否启用，手动刷新及每 30 秒更新 |
+| 任务与诊断 | 本次会话的提交记录、系统队列查询、查看拟提交参数、导出诊断记录 |
+
+批量选页按队列连续编号。例如第一份文件有 5 页，选择 `4-7` 将取第一份的第 4、5 页和第二份的第 1、2 页。**不同文件分别从新纸开始**，不会把两份文件拼到同一张纸上。
+
+### 从其他应用打印
+
+先将 TankPrint 放到固定位置，再到「设置」添加 PDF 菜单入口。在原应用中按 ⌘P，打开系统打印对话框的 PDF 菜单，选择 TankPrint。建议原应用保持每面一页，由 TankPrint 负责拼版。要移除入口，可在 Finder 中打开 `~/Library/PDF Services`，移除 TankPrint 别名。
+
+### DOCX 双引擎
+
+在「设置 → DOCX 文档渲染」选择首选引擎。设置影响之后的导入。预览和队列会标明实际使用的引擎。
+
+- **Microsoft Word** 为默认引擎。应用通过 AppleScript 打开临时副本并导出 PDF。如果 Word 导出失败且检测到 LibreOffice，会先询问是否仅对本文件切换引擎。
+- **LibreOffice** 使用独立的临时配置后台调用 Writer，超时为 120 秒。两种引擎的换行和分页可能不同，打印前请核对预览。
+- 导入和提交打印前会检查 Word 占用状态。若原稿在 Word 中打开，请先关闭。若导入后原稿已修改，请移除旧条目并重新导入。
+- 按文档内容和引擎在内存中分别缓存 PDF，调整打印参数不需要重新调用 Word。应用退出后缓存失效。
+
+### 手动双面首次试印
+
+先用四页文档、每面一页、单份试印。等正面全部出纸后放回整叠纸，再确认打印背面。检查第 1 页背面是否为第 2 页。如果是第 4 页，在「设置」切换「第二趟逆序打印」。若背面倒置，请核对长短边装订和放纸方向。若设备跳过空白页，请先验证奇数面的补白效果。
+
+## 权限与数据
+
+- TankPrint 在本机处理文档，不通过项目服务器转换文件。打印时，CUPS 会把作业发送到你选择的打印队列。
+- 查询局域网 IPP 或 IPPS 设备状态可能需要本地网络权限。其他连接方式可能显示「在线状态未知」。
+- 首次调用 Word 时，macOS 可能要求允许自动化控制。Word 如请求转换目录访问权限，只需选择 `~/Library/Caches/local.tankprint.desktop/Word`。转换完成后应用尝试清理临时副本，异常退出可能残留文件。
+- 添加系统 PDF 菜单入口是可选操作。构建和启动不会修改系统默认打印机。
+
+## 已知限制
+
+- HP Smart Tank 519 已实际验证在线状态查询。其他机型的介质、无边距、颜色和质量参数可能被驱动忽略或替换。
+- **单色请求不能保证只消耗黑墨。** 1200 dpi 是提交给驱动的请求值。应用端灰度与二值化处理在草稿、普通质量下使用 300 dpi，高质量使用 600 dpi。
+- CUPS 接收任务不代表纸张已经打印完成。已提交任务可在 macOS 打印中心取消，尚未提交的背面仅保留在内存中。
+- DOCX 仅支持未加密文件。旧版 DOC、DOCM、修订与批注控制、缺失字体检查尚未支持。多页 TIFF 请先转为 PDF。
+- 大批量灰度输出可能占用较多内存。预览边界仅表示应用预留的排版区域，实际裁切取决于设备和介质。
+
+## 待办清单
+
+- [ ] 对比 CUPS 请求与设备接收的 IPP 参数，验证单色用墨和分辨率行为。
+- [ ] 根据所选打印机的实际能力动态显示纸张、介质和质量选项。
+- [ ] 增加两张纸的双面校准向导、翻纸图示和按打印机保存的校准结果。
+- [ ] 跟踪作业实际状态，支持异常中断后单独重试背面。
+- [ ] 增加复杂 DOCX 的跨引擎排版测试，包括字体替换、表格、修订和批注。
+- [ ] 降低高分辨率、多份和长文档的峰值内存占用。
+- [ ] 完善应用签名、公证及可下载的发行包。
+
+## 开发与测试
+
+应用使用 SwiftUI、PDFKit、Core Graphics 和系统 libcups。构建入口为 [build.sh](build.sh)。核心代码包括 [拼版与渲染](Sources/Core.swift)、[文档转换](Sources/Word.swift)、[设备状态](Sources/Printers.swift)、[打印流程](Sources/Studio.swift) 和 [界面](Sources/App.swift)。
+
+基础测试需要 Python 3 生成合成 DOCX 样稿，不需要实体打印机。
+
+```sh
+./build.sh test
+```
+
+以下可选检查在基础测试之后运行，分别调用本机 Word、LibreOffice 或查询打印机。它们均不会提交打印作业。
+
+```sh
+./Tests/word-smoke.sh
+./build/word-check --libre
+./build/printer-check --live
+```
+
+## 参考项目
+
+感谢以下项目提供的实现思路。它们无需作为依赖安装。
+
+| 项目 | 参考内容 |
+| --- | --- |
+| [yasasalwis/macos-manual-duplex](https://github.com/yasasalwis/macos-manual-duplex) | macOS PDF Services 入口、走纸校准与奇偶页处理 |
+| [MacroModel/macos-manual-duplex](https://github.com/MacroModel/macos-manual-duplex) | 双面 PDF 重排、补白和装订方向 |
+| [aff1dav1t/HP_Smart_Tank_500_MacOS](https://github.com/aff1dav1t/HP_Smart_Tank_500_MacOS) | HP 打印参数与灰度模式研究，针对 520/540 的驱动实现 |
+| [Abla25/FlipStack](https://github.com/Abla25/FlipStack) | 手动双面交互、任务管理、预设和异常场景测试 |
+| [Pompe11/quickprint](https://github.com/Pompe11/quickprint) | SwiftUI 批量打印界面与文件队列组织 |
+
+## 许可证
+
+Copyright © 2026 meaqualice。TankPrint 按 [GNU General Public License v3.0 only](LICENSE)（SPDX 标识符 `GPL-3.0-only`）发布，不提供任何担保。

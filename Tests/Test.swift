@@ -65,6 +65,7 @@ import PDFKit
     precondition(CGPDFDocument(file as CFURL)?.numberOfPages == 32)
     print("PASS 99 copies, 32 rendered pages, 3168 sheets")
     try checkCorners()
+    try checkBands()
     print("PASS 颜色、批量、份数、选页和双面补白")
   }
 }
@@ -114,4 +115,35 @@ private func checkCorners() throws {
     }
   }
   print("PASS crop offsets and rotations 0/90/180/270")
+}
+
+private func checkBands() throws {
+  var box = CGRect(origin: .zero, size: Options().size)
+  let data = NSMutableData()
+  let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
+  context.beginPDFPage(nil)
+  context.setFillColor(gray: 0, alpha: 1)
+  context.fill(box)
+  context.setFillColor(gray: 1, alpha: 1)
+  context.fill(CGRect(x: 20, y: 100, width: 200, height: 50))
+  context.endPDFPage()
+  context.closePDF()
+  let source = Source(PDFDocument(data: data as Data)!)
+  for color in [1, 2] {
+    let options = Options(paper: 1, color: color, quality: 2)
+    let output = try Renderer.pdf([source], [Face(0, [0])], options)
+    let pdf = CGPDFDocument(CGDataProvider(data: output as CFData)!)!
+    let image = CGContext(
+      data: nil, width: 596, height: 842, bitsPerComponent: 8, bytesPerRow: 596,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+    image.setFillColor(gray: 1, alpha: 1)
+    image.fill(box)
+    image.drawPDFPage(pdf.page(at: 1)!)
+    let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
+    for y in 3..<839 {
+      precondition(pixels[y * 596 + 350] < 16, "Band gap at row \\(y)")
+    }
+    precondition(pixels[(842 - 125) * 596 + 100] > 240 && pixels[125 * 596 + 100] < 16)
+  }
+  print("PASS 600 DPI grayscale and binary band alignment")
 }

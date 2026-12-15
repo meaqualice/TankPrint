@@ -28,3 +28,28 @@ static inline int tp_device_state(cups_dest_t *dest) {
     httpClose(http);
     return state;
 }
+
+// Query the local scheduler only for jobs that need an explanation.
+static inline void tp_job_detail(int id, char *buffer, size_t size) {
+    char uri[128];
+    snprintf(uri, sizeof uri, "ipp://localhost/jobs/%d", id);
+    ipp_t *req = ippNewRequest(IPP_OP_GET_JOB_ATTRIBUTES);
+    if (!req) return;
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "job-uri", NULL, uri);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
+    const char *attrs[] = {"job-state-message", "job-state-reasons"};
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 2, NULL, attrs);
+    ipp_t *response = cupsDoRequest(NULL, req, "/jobs/");
+    if (!response) return;
+    if (ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST) {
+        for (int i = 0; i < 2; i++) {
+            ipp_attribute_t *attr = ippFindAttribute(response, attrs[i], IPP_TAG_ZERO);
+            const char *text = attr ? ippGetString(attr, 0, NULL) : NULL;
+            if (text && *text && strcmp(text, "none")) {
+                snprintf(buffer, size, "%s", text);
+                break;
+            }
+        }
+    }
+    ippDelete(response);
+}

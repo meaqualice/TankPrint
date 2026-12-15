@@ -8,7 +8,7 @@ if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Tests/Test.swift -o build/check
   build/check
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/Jobs.swift Sources/Printers.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift -o build/sample
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/Jobs.swift Sources/Printers.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift -o build/sample
   build/sample -interfaceLanguage zh-Hans
   python3 Tests/fixture.py
   cp Resources/Word.applescript build/Word.applescript

@@ -28,6 +28,7 @@ import UniformTypeIdentifiers
 
 final class FormState: ObservableObject {
   @Published var name = ""
+  @Published var retry: TrackedJob?
   @Published var stopping = false
   @Published var verifyFronts = false
 }
@@ -68,36 +69,56 @@ struct StudioView: View {
         }
       }.disabled(s.busy || s.back != nil)
       Divider()
-      HStack {
-        if s.busy { ProgressView().controlSize(.small) }
-        if let front = s.frontJob {
-          VStack(alignment: .leading) {
-            Text(front.status).font(.headline)
-            Label(
-              tr(
-                "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
-              ), systemImage: "rectangle.portrait.rotate"
-            ).font(.caption)
-          }
+      if let task = s.preparation {
+        HStack {
+          ProgressView(value: s.progress).frame(maxWidth: 240)
+          Text(s.note).monospacedDigit()
           Spacer()
-          Button(tr("Skip Backs")) { form.stopping = true }
-          Button(tr("Print Backs")) {
-            if front.state == .unknown { form.verifyFronts = true } else { s.printJob() }
-          }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
-        } else {
-          Text(s.note).foregroundStyle(.secondary).lineLimit(2)
-          Spacer()
-          if s.tab == 0 || s.quick {
-            Text(s.summary).monospacedDigit()
-            if s.quick {
-              Button(s.hasDraft ? tr("Return to Queue") : tr("Cancel")) { s.leaveQuick() }
+          Button(tr("Cancel")) { task.cancel() }
+        }.padding(14)
+      } else if s.damagedRecovery {
+        HStack {
+          Text(tr("Cannot read saved backs. Check the queue before discarding."))
+          Button(tr("Discard")) { form.stopping = true }
+        }.padding(14)
+      } else {
+        HStack {
+          if s.busy { ProgressView().controlSize(.small) }
+          if let front = s.frontJob {
+            VStack(alignment: .leading) {
+              Text(front.queue + " · " + front.status).font(.headline)
+              jobFeedback(front)
+              if s.uncertainBack {
+                Text(tr("Back submission uncertain. Check the queue and output before resending."))
+                  .foregroundStyle(.orange)
+              }
+              Label(
+                tr(
+                  "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
+                ), systemImage: "rectangle.portrait.rotate"
+              ).font(.caption)
             }
-            Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
-            Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
-              !s.canSubmit)
+            Spacer()
+            controls(front)
+            Button(tr("Skip Backs")) { form.stopping = true }
+            Button(tr("Print Backs")) {
+              form.verifyFronts = true
+            }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
+          } else {
+            Text(s.note).foregroundStyle(.secondary).lineLimit(2)
+            Spacer()
+            if s.tab == 0 || s.quick {
+              Text(s.summary).monospacedDigit()
+              if s.quick {
+                Button(s.hasDraft ? tr("Return to Queue") : tr("Cancel")) { s.leaveQuick() }
+              }
+              Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
+              Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
+                !s.canSubmit)
+            }
           }
-        }
-      }.disabled(s.busy).padding(14)
+        }.disabled(s.busy).padding(14)
+      }
     }
     .task {
       while !Task.isCancelled {
@@ -159,16 +180,31 @@ struct StudioView: View {
         s.presets.append(Preset(name: n, settings: s.o))
       }
     }
+    .alert(
+      tr("Retry this pass?"),
+      isPresented: Binding(
+        get: { form.retry != nil },
+        set: { if !$0 { form.retry = nil } }), presenting: form.retry
+    ) { job in
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Retry")) { s.retry(job.id) }
+    } message: { job in
+      Text(
+        job.queue + " · " + job.status + "\n"
+          + tr("Check the output first. This reprints the entire pass."))
+    }
     .alert(tr("Did all front sides print?"), isPresented: $form.verifyFronts) {
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Print Backs")) { s.printJob() }
+      Button(tr("Print Backs")) { s.printJob(verified: true) }
     } message: {
-      Text(tr("CUPS cannot confirm this job. Check every sheet before continuing."))
+      Text(
+        tr(
+          "Queue: %@ · Copies: %@. Check every front, reload the stack and confirm no backs have been sent.",
+          s.back?.request.queue ?? "", s.back?.request.copies ?? 0))
     }
     .alert(tr("Discard the unprinted backs?"), isPresented: $form.stopping) {
       Button(tr("Discard"), role: .destructive) {
-        s.back = nil
-        s.note = tr("Backs not sent")
+        s.discardBack()
       }
       Button(tr("Go Back"), role: .cancel) {}
     }
@@ -457,6 +493,29 @@ struct StudioView: View {
       }
     }.padding().frame(width: 480, height: 360)
   }
+  @ViewBuilder func controls(_ job: TrackedJob) -> some View {
+    HStack {
+      ForEach(job.state.actions, id: \.self) { action in
+        Button(action.label) { s.control(action, job.id) }
+      }
+      if job.canRetry {
+        Button(tr("Retry")) { form.retry = job }
+        Button(tr("Discard")) { s.forgetRetry(job.id) }
+      }
+    }.controlSize(.small)
+  }
+
+  @ViewBuilder func jobFeedback(_ job: TrackedJob) -> some View {
+    if !job.state.terminal, let printer = s.printers.first(where: { $0.id == job.queue }) {
+      if let issue = printer.issue {
+        Text(issue).foregroundStyle(.orange)
+      } else if job.queue == s.queue && s.deviceState == .unreachable {
+        Text(s.deviceState.label).foregroundStyle(.orange)
+      }
+    }
+    if let detail = job.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+  }
+
   @ViewBuilder var other: some View {
     switch s.tab {
     case 1:
@@ -500,6 +559,8 @@ struct StudioView: View {
         ForEach(s.history) { job in
           VStack(alignment: .leading) {
             Text(job.status)
+            jobFeedback(job)
+            controls(job)
             Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(
               .secondary)
           }.textSelection(.enabled)
@@ -538,7 +599,7 @@ struct StudioView: View {
                 s.attempt {
                   try
                     ([
-                      "TankPrint 0.5", s.printerTitle, s.queue, s.deviceState.label,
+                      "TankPrint 0.5.1", s.printerTitle, s.queue, s.deviceState.label,
                       "N-up: \(s.o.up)",
                     ] + s.o.arguments)
                     .joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8)

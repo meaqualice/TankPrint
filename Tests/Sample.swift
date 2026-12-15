@@ -1,7 +1,7 @@
 import PDFKit
 
 @main struct SampleCheck {
-  @MainActor static func main() throws {
+  @MainActor static func main() async throws {
     if CommandLine.arguments.contains("--jobs") {
       let states = JobState.read("HP_Smart_Tank_510_series")
       print("CUPS", cupsLastError().rawValue, "jobs", states.count)
@@ -37,7 +37,9 @@ import PDFKit
     files = nil
     precondition(!FileManager.default.fileExists(atPath: path))
     print("PASS 所选队列、逐份打印、CUPS 状态、背面保护和临时文件清理")
-    let studio = Studio()
+    let studio = Studio(
+      recovery: RecoveryStore(
+        folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
     studio.history = [
       TrackedJob(queue: "A", number: 42, pass: .fronts),
       TrackedJob(queue: "B", number: 42, pass: .single),
@@ -120,5 +122,6 @@ import PDFKit
     studio.pageMode = .all
     precondition(studio.faces.count == 16)
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
+    try await checkWorkflow()
   }
 }

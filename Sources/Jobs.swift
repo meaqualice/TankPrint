@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 final class PrintFiles {
@@ -17,7 +18,15 @@ struct PendingBack {
   let request: Submission
 }
 
-struct Submission {
+struct QueueUnavailable: LocalizedError {
+  var errorDescription: String? {
+    tr(
+      "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
+    )
+  }
+}
+
+struct Submission: Codable {
   let queue: String
   let options: Options
   let copies: Int
@@ -25,10 +34,7 @@ struct Submission {
 
   func send(_ file: URL) throws -> Int32 {
     guard PrinterService.list().contains(where: { $0.id == queue && $0.available }) else {
-      throw Problem(
-        tr(
-          "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
-        ))
+      throw QueueUnavailable()
     }
     var opts: UnsafeMutablePointer<cups_option_t>?
     var count: Int32 = 0
@@ -71,6 +77,9 @@ enum JobState: Int {
     var states = [Int32: JobState]()
     for i in 0..<Int(count) {
       let job = jobs[i]
+      guard let title = job.title, String(cString: title) == "TankPrint",
+        let dest = job.dest, String(cString: dest) == queue
+      else { continue }
       states[job.id] = JobState(rawValue: Int(job.state.rawValue)) ?? .unknown
     }
     return states
@@ -93,6 +102,9 @@ struct TrackedJob: Identifiable {
   let queue: String
   let number: Int32
   let pass: Pass
+  var detail: String?
+  var retry: RetryData?
+  var canRetry: Bool { retry != nil && (state == .aborted || state == .canceled) }
   var state = JobState.submitted
   private(set) var misses = 0
   var polling: Bool { !state.terminal && misses < 10 }
@@ -100,11 +112,125 @@ struct TrackedJob: Identifiable {
     guard !state.terminal else { return }
     if let result, result != .unknown {
       state = result
+      if result == .completed {
+        if pass == .fronts, let files = retry?.files {
+          try? FileManager.default.removeItem(at: files.front)
+        }
+        retry = nil
+      }
       misses = 0
     } else {
       misses += 1
       if misses >= 3 { state = .unknown }
     }
   }
-  var status: String { "#\(number) · \(pass.label) · \(state.label)" }
+  var status: String {
+    (number > 0 ? "#\(number) · " : "") + pass.label + " · " + state.label
+  }
+}
+
+// Only the back PDF survives a normal exit. Publish the manifest and PDF together
+// before contacting CUPS. A missing acknowledgement must never trigger a replay.
+struct RecoveryStore {
+  struct Record: Codable {
+    let request: Submission
+    var front: Int32 = 0
+    var sendingBack = false
+  }
+  static let live = RecoveryStore(
+    folder: FileManager.default.urls(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask)[0].appendingPathComponent("local.tankprint.desktop/Pending"))
+  let folder: URL
+  private var manifest: URL { folder.appendingPathComponent("job.json") }
+  var exists: Bool { FileManager.default.fileExists(atPath: folder.path) }
+
+  func stage(_ files: PrintFiles, _ request: Submission) throws {
+    let fm = FileManager.default
+    let staging = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(
+      at: staging, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: staging) }
+    try fm.copyItem(at: files.back, to: staging.appendingPathComponent("back.pdf"))
+    try RecoveryStore(folder: staging).save(Record(request: request))
+    try fm.moveItem(at: staging, to: folder)
+  }
+  func save(_ record: Record) throws {
+    try JSONEncoder().encode(record).write(to: manifest, options: .atomic)
+  }
+  func read() throws -> Record {
+    let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
+    guard record.request.options.valid, (1...99).contains(record.request.copies),
+      !record.request.queue.isEmpty, record.front >= 0
+    else { throw CocoaError(.fileReadCorruptFile) }
+    return record
+  }
+  func restore() throws -> (Record, PrintFiles) {
+    let record = try read()
+    let files = try PrintFiles()
+    try FileManager.default.copyItem(at: folder.appendingPathComponent("back.pdf"), to: files.back)
+    guard let pdf = CGPDFDocument(files.back as CFURL), pdf.numberOfPages > 0 else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    return (record, files)
+  }
+  func clear() throws {
+    if exists { try FileManager.default.removeItem(at: folder) }
+  }
+}
+
+struct RetryData {
+  let request: Submission
+  let files: PrintFiles
+}
+
+enum JobAction: Hashable {
+  case hold, resume, cancel
+  var label: String {
+    switch self {
+    case .hold: return tr("Pause")
+    case .resume: return tr("Resume")
+    case .cancel: return tr("Cancel Job")
+    }
+  }
+  func run(_ job: TrackedJob) throws {
+    guard let state = JobState.read(job.queue)[job.number], state.actions.contains(self) else {
+      throw Problem(tr("Refresh the queue and check the job status."))
+    }
+    let target = "\(job.queue)-\(job.number)"
+    switch self {
+    case .hold, .resume:
+      _ = try Spool.run("lp", ["-i", target, "-H", self == .hold ? "hold" : "resume"])
+    case .cancel: _ = try Spool.run("cancel", [target])
+    }
+  }
+}
+extension JobState {
+  var actions: [JobAction] {
+    switch self {
+    case .pending, .processing: return [.hold, .cancel]
+    case .held: return [.resume, .cancel]
+    case .stopped, .submitted: return [.cancel]
+    default: return []
+    }
+  }
+}
+
+struct QueueSnapshot {
+  var states = [String: [Int32: JobState]]()
+  var details = [UUID: String]()
+  static func read(_ jobs: [TrackedJob]) -> QueueSnapshot {
+    var snapshot = QueueSnapshot()
+    for queue in Set(jobs.map { $0.queue }) { snapshot.states[queue] = JobState.read(queue) }
+    for job in jobs {
+      guard let state = snapshot.states[job.queue]?[job.number],
+        [.aborted, .stopped, .held, .canceled].contains(state)
+      else { continue }
+      var buffer = [CChar](repeating: 0, count: 1024)
+      tp_job_detail(job.number, &buffer, buffer.count)
+      if buffer[0] != 0 { snapshot.details[job.id] = String(cString: buffer) }
+    }
+    return snapshot
+  }
 }

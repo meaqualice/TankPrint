@@ -203,24 +203,44 @@ enum Renderer {
   }
 
   // Print and export write directly to a file. Only previews need a Data buffer.
-  static func write(_ docs: [Source], _ faces: [Face], _ o: Options, to url: URL) throws {
+  static func write(
+    _ docs: [Source], _ faces: [Face], _ o: Options, to url: URL,
+    progress: (Int) -> Void = { _ in }
+  ) throws {
+    try checkSpace(url)
     guard let sink = CGDataConsumer(url: url as CFURL) else {
       throw Problem(tr("Could not create the print PDF."))
     }
-    try render(docs, faces, o, preview: false, sink: sink)
+    try render(
+      docs, faces, o, preview: false, sink: sink,
+      progress: { done in
+        progress(done)
+        try checkSpace(url)
+      })
     guard let check = CGPDFDocument(url as CFURL), check.numberOfPages == faces.count else {
       throw Problem(tr("Could not create the print PDF."))
     }
   }
+  static func checkSpace(_ url: URL) throws {
+    let folder = url.deletingLastPathComponent()
+    let available = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+      .volumeAvailableCapacity
+    if let available, available < 16 * 1024 * 1024 {
+      throw Problem(tr("Low disk space. Free space and try again."))
+    }
+  }
+
   private static func render(
-    _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool, sink: CGDataConsumer
+    _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool, sink: CGDataConsumer,
+    progress: (Int) throws -> Void = { _ in }
   ) throws {
     var box = CGRect(origin: .zero, size: o.size)
     guard !faces.isEmpty, let out = CGContext(consumer: sink, mediaBox: &box, nil) else {
       throw Problem(tr("Could not create the print PDF."))
     }
     defer { out.closePDF() }
-    for face in faces {
+    for (index, face) in faces.enumerated() {
+      try Task.checkCancellation()
       try autoreleasepool {
         out.beginPDFPage(nil)
         defer { out.endPDFPage() }
@@ -228,24 +248,39 @@ enum Renderer {
           let s: CGFloat = preview ? 2 : (o.quality == 2 ? 600 : 300) / 72.0
           let w = Int(ceil(box.width * s))
           let h = Int(ceil(box.height * s))
-          guard
-            let bitmap = CGContext(
-              data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
-          else { throw Problem(tr("Not enough memory for grayscale conversion.")) }
-          bitmap.scaleBy(x: s, y: s)
-          try draw(bitmap, docs, face, o)
-          if o.color == 2, let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) {
-            for i in 0..<(w * h) { bytes[i] = bytes[i] < 152 ? 0 : 255 }
+          // Bound high-resolution bitmap allocations. Share pixel edges between adjacent bands.
+          let rows = h * w > 10_000_000 ? 1024 : h
+          for start in stride(from: 0, to: h, by: rows) {
+            try Task.checkCancellation()
+            try autoreleasepool {
+              let height = min(rows, h - start)
+              guard
+                let bitmap = CGContext(
+                  data: nil, width: w, height: height, bitsPerComponent: 8, bytesPerRow: w,
+                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+              else { throw Problem(tr("Not enough memory for grayscale conversion.")) }
+              bitmap.translateBy(x: 0, y: -CGFloat(start))
+              bitmap.scaleBy(x: s, y: s)
+              try draw(bitmap, docs, face, o)
+              if o.color == 2, let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) {
+                for i in 0..<(w * height) { bytes[i] = bytes[i] < 152 ? 0 : 255 }
+              }
+              guard let image = bitmap.makeImage() else {
+                throw Problem(tr("Grayscale conversion failed."))
+              }
+              let unit = box.height / CGFloat(h)
+              out.draw(
+                image,
+                in: CGRect(
+                  x: 0, y: CGFloat(start) * unit, width: box.width,
+                  height: CGFloat(height) * unit))
+            }
           }
-          guard let image = bitmap.makeImage() else {
-            throw Problem(tr("Grayscale conversion failed."))
-          }
-          out.draw(image, in: box)
         } else {
           try draw(out, docs, face, o)
         }
       }
+      try progress(index + 1)
     }
   }
   static func draw(_ c: CGContext, _ docs: [Source], _ face: Face, _ o: Options) throws {

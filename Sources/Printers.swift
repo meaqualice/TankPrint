@@ -8,6 +8,17 @@ struct Printer: Identifiable, Equatable {
   let accepting: Bool
   let reportedOffline: Bool
   let network: Bool
+  var reasons = ""
+  var issue: String? {
+    if reasons.contains("media-empty") || reasons.contains("media-needed") {
+      return tr("Out of paper")
+    }
+    if reasons.contains("media-jam") { return tr("Paper jam") }
+    if reportedOffline { return tr("Queue reports offline") }
+    if !available { return queueStatus }
+    if reasons.contains("-error") { return reasons }
+    return nil
+  }
   var available: Bool { !paused && accepting }
   var title: String {
     id == "HP_Smart_Tank_510_series" ? "HP Smart Tank 519" : name
@@ -77,7 +88,7 @@ enum PrinterService {
         paused: option("printer-state") == "5" || reasons.contains("paused"),
         accepting: option("printer-is-accepting-jobs") != "false",
         reportedOffline: reasons.contains("offline") || reasons.contains("not-connected"),
-        network: ipp)
+        network: ipp, reasons: reasons)
     }.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
   }
   static func probe(_ printer: Printer) -> DeviceState {

@@ -38,7 +38,9 @@ enum Spool {
   private var generation = 0
   var printer: Printer? { printers.first { $0.id == queue } }
   var printerTitle: String { printer?.title ?? tr("No printer selected") }
-  var canSubmit: Bool { canPrint && printer?.available == true && deviceState != .refusing }
+  var canSubmit: Bool {
+    !damagedRecovery && canPrint && printer?.available == true && deviceState != .refusing
+  }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
     queue = id
@@ -128,16 +130,18 @@ enum Spool {
   private var checkingJobs = false
   func refreshJobs(manual: Bool = false) async {
     guard !checkingJobs else { return }
-    let active = history.filter { $0.polling || (manual && !$0.state.terminal) }
+    let active = history.filter { $0.number > 0 && ($0.polling || (manual && !$0.state.terminal)) }
     guard !active.isEmpty else { return }
     checkingJobs = true
     defer { checkingJobs = false }
-    let queues = Set(active.map { $0.queue })
-    let results = await Task.detached(priority: .utility) {
-      Dictionary(uniqueKeysWithValues: queues.map { ($0, JobState.read($0)) })
-    }.value
+    let read = readJobs
+    let snapshot = await Task.detached(priority: .utility) { read(active) }.value
     // A new submission may have arrived while CUPS was responding.
-    applyJobStates(results, to: Set(active.map { $0.id }))
+    let ids = Set(active.map { $0.id })
+    for i in history.indices where ids.contains(history[i].id) {
+      history[i].detail = snapshot.details[history[i].id]
+    }
+    applyJobStates(snapshot.states, to: ids)
   }
   func applyJobStates(_ results: [String: [Int32: JobState]], to ids: Set<UUID>) {
 
@@ -146,6 +150,7 @@ enum Spool {
       history[i].update(results[job.queue]?[job.number])
     }
     if let front = frontJob, front.state.terminal && !front.state.allowsBack {
+      clearRecovery()
       back = nil
       note = tr("Backs not sent")
       error = tr("Front job failed or was canceled. Backs were not sent.")
@@ -158,7 +163,18 @@ enum Spool {
     didSet { UserDefaults.standard.set(defaultName, forKey: "defaultName") }
   }
   @Published var reverse = true { didSet { UserDefaults.standard.set(reverse, forKey: "reverse") } }
-  init() {
+  let readJobs: ([TrackedJob]) -> QueueSnapshot
+  init(
+    recovery: RecoveryStore = .live, initialQueue: String? = nil,
+    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
+    send: @escaping (Submission, URL) throws -> Int32 = { try $0.send($1) },
+    control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
+  ) {
+    self.readJobs = readJobs
+    self.recovery = recovery
+    self.sendFile = send
+    self.controlJob = control
+    if let initialQueue { queue = initialQueue }
     let d = UserDefaults.standard
     if let data = d.data(forKey: "presets"),
       let list = try? JSONDecoder().decode([Preset].self, from: data), !list.isEmpty,
@@ -169,6 +185,7 @@ enum Spool {
     defaultName = d.string(forKey: "defaultName") ?? "日常文档"
     reverse = d.object(forKey: "reverse") as? Bool ?? true
     o = presets.first { $0.name == defaultName }?.settings ?? Options()
+    restoreBack()
   }
   var counts: [Int] { docs.map { $0.document.pageCount } }
   var faces: [Face] {
@@ -471,49 +488,196 @@ enum Spool {
       }
     }
   }
-  func printJob() {
+  @Published var preparation: Task<PrintFiles, Error>?
+  @Published var progress = 0.0
+  @Published var uncertainBack = false
+  @Published var damagedRecovery = false
+  let recovery: RecoveryStore
+  let sendFile: (Submission, URL) throws -> Int32
+  let controlJob: (JobAction, TrackedJob) throws -> Void
+  private var preparationID: UUID?
+
+  private func restoreBack() {
+    guard recovery.exists else { return }
+    do {
+      let (record, files) = try recovery.restore()
+      var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .fronts)
+      if record.front == 0 { front.state = .unknown }
+      history.insert(front, at: 0)
+      back = PendingBack(files: files, frontID: front.id, request: record.request)
+      uncertainBack = record.sendingBack
+    } catch {
+      damagedRecovery = true
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func clearRecovery() {
+    do { try recovery.clear() } catch {
+      damagedRecovery = true
+      self.error = error.localizedDescription
+    }
+  }
+
+  func discardBack() {
     guard !busy else { return }
-    if back != nil {
-      guard frontJob?.state.allowsBack == true else { return }
-    } else if !canSubmit {
+    attempt {
+      try recovery.clear()
+      damagedRecovery = false
+      if let i = history.firstIndex(where: { $0.id == back?.frontID }) { history[i].retry = nil }
+      back = nil
+      uncertainBack = false
+      note = tr("Backs not sent")
+    }
+  }
+
+  func control(_ action: JobAction, _ id: UUID) {
+    guard !busy, let job = history.first(where: { $0.id == id }),
+      job.state.actions.contains(action)
+    else { return }
+    busy = true
+    let execute = controlJob
+    Task {
+      defer { busy = false }
+      do {
+        try await Task.detached { try execute(action, job) }.value
+        await refreshJobs(manual: true)
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+
+  func forgetRetry(_ id: UUID) {
+    guard !busy, let i = history.firstIndex(where: { $0.id == id }), history[i].canRetry else {
+      return
+    }
+    history[i].retry = nil
+  }
+
+  func retry(_ id: UUID) {
+    guard !busy, !damagedRecovery, back == nil,
+      let index = history.firstIndex(where: { $0.id == id }),
+      history[index].canRetry, let saved = history[index].retry
+    else { return }
+    let pass = history[index].pass
+    busy = true
+    Task {
+      defer { busy = false }
+      do {
+        try await submit(saved, pass: pass)
+        if let i = history.firstIndex(where: { $0.id == id }) { history[i].retry = nil }
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+
+  private func reportProgress(_ id: UUID, _ pass: TrackedJob.Pass, _ done: Int, _ total: Int) {
+    guard preparationID == id else { return }
+    note = tr("%@ · %@ of %@", pass.label, done, total)
+    progress = Double(done) / Double(total)
+  }
+
+  func printJob(verified: Bool = false) {
+    guard !busy else { return }
+    if let pending = back {
+      guard verified, frontJob?.state.allowsBack == true else { return }
+      busy = true
+      Task {
+        defer { busy = false }
+        do {
+          try await submit(RetryData(request: pending.request, files: pending.files), pass: .backs)
+        } catch { self.error = error.localizedDescription }
+      }
+      return
+    }
+    guard !verified else { return }
+    guard canSubmit else {
       error = tr("Select an available print queue first.")
       return
     }
     busy = true
-    let pending = back
     let job = plan
-    let request = pending?.request ?? Submission(queue: queue, options: o, copies: job.copies)
+    let request = Submission(queue: queue, options: o, copies: job.copies)
     let sources = docs
+    let pass: TrackedJob.Pass = job.backs.isEmpty ? .single : .fronts
+    let id = UUID()
+    preparationID = id
+    progress = 0
     note = tr("Preparing to print…")
+    let worker = Task.detached(priority: .userInitiated) {
+      for doc in Set(job.faces.map { $0.doc }) {
+        try Task.checkCancellation()
+        if let ref = sources[doc].word { try WordConverter.shared.verify(ref) }
+      }
+      let files = try PrintFiles()
+      for (side, faces, url) in [(pass, job.fronts, files.front), (.backs, job.backs, files.back)]
+      where !faces.isEmpty {
+        try Renderer.write(sources, faces, request.options, to: url) { count in
+          Task { @MainActor in self.reportProgress(id, side, count, faces.count) }
+        }
+      }
+      return files
+    }
+    preparation = worker
     Task {
-      defer { busy = false }
+      defer {
+        busy = false
+        preparation = nil
+        preparationID = nil
+      }
       do {
-        let result = try await Task.detached(priority: .userInitiated) {
-          () throws -> (Int32, PrintFiles?) in
-          if let pending { return (try request.send(pending.files.back), nil) }
-          for id in Set(job.faces.map { $0.doc }) {
-            if let ref = sources[id].word { try WordConverter.shared.verify(ref) }
-          }
-          let files = try PrintFiles()
-          try Renderer.write(sources, job.fronts, request.options, to: files.front)
-          if !job.backs.isEmpty {
-            try Renderer.write(sources, job.backs, request.options, to: files.back)
-          }
-          let number = try request.send(files.front)
-          try? FileManager.default.removeItem(at: files.front)
-          return (number, job.backs.isEmpty ? nil : files)
-        }.value
-        let record = TrackedJob(
-          queue: request.queue, number: result.0,
-          pass: pending != nil ? .backs : (result.1 == nil ? .single : .fronts))
-        history.insert(record, at: 0)
-        back = result.1.map { PendingBack(files: $0, frontID: record.id, request: request) }
-        note = tr("Sent to print queue") + " #\(record.number)"
+        let files = try await worker.value
+        // Close the cancel window and check the worker in the same main-actor turn.
+        guard !worker.isCancelled else { throw CancellationError() }
+        preparation = nil
+        preparationID = nil
+        try await submit(RetryData(request: request, files: files), pass: pass)
+      } catch is CancellationError {
+        note = tr("Preparation canceled")
       } catch {
         self.error = error.localizedDescription
         note = tr("Submission failed. Check the print queue before retrying.")
       }
     }
+  }
+
+  private func submit(_ data: RetryData, pass: TrackedJob.Pass) async throws {
+    let request = data.request
+    let files = data.files
+    let send = sendFile
+    let store = recovery
+    let pending = pass == .backs && back != nil
+    note = tr("Submitting to CUPS…")
+    if pass == .fronts {
+      try await Task.detached { try store.stage(files, request) }.value
+    } else if pending {
+      var record = try store.read()
+      record.sendingBack = true
+      try store.save(record)
+      uncertainBack = true
+    }
+    let number: Int32
+    do {
+      number = try await Task.detached {
+        try send(request, pass == .backs ? files.back : files.front)
+      }.value
+    } catch {
+      if pass == .fronts {
+        if error is QueueUnavailable { clearRecovery() } else { restoreBack() }
+      }
+      note = tr("Submission failed. Check the print queue before retrying.")
+      throw error
+    }
+    let record = TrackedJob(queue: request.queue, number: number, pass: pass, retry: data)
+    history.insert(record, at: 0)
+    if pass == .fronts {
+      uncertainBack = false
+      back = PendingBack(files: files, frontID: record.id, request: request)
+      attempt { try store.save(.init(request: request, front: number)) }
+    } else if pending {
+      back = nil
+      uncertainBack = false
+      clearRecovery()
+    }
+    note = tr("Sent to print queue") + " #\(number)"
   }
   func service() {
     attempt {

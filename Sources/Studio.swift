@@ -20,26 +20,7 @@ enum Spool {
     }
     return text
   }
-  static func arguments(queue: String, file: URL, options: Options) -> [String] {
-    ["-d", queue, "-t", "TankPrint", "-n", "1"] + options.arguments.flatMap { ["-o", $0] } + [
-      file.path
-    ]
-  }
-  static func send(_ data: Data, _ o: Options, queue: String) throws -> String {
-    guard PrinterService.list().contains(where: { $0.id == queue && $0.available }) else {
-      throw Problem(
-        tr(
-          "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
-        ))
-    }
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let file = dir.appendingPathComponent("TankPrint.pdf")
-    try data.write(to: file)
-    return try run("lp", arguments(queue: queue, file: file, options: o))
-  }
+
 }
 
 @MainActor final class Studio: ObservableObject {
@@ -55,7 +36,6 @@ enum Spool {
   @Published var deviceState: DeviceState = .checking
   @Published var refreshing = false
   private var generation = 0
-  private var backQueue = ""
   var printer: Printer? { printers.first { $0.id == queue } }
   var printerTitle: String { printer?.title ?? tr("No printer selected") }
   var canSubmit: Bool { canPrint && printer?.available == true && deviceState != .refusing }
@@ -96,7 +76,17 @@ enum Spool {
     didSet { UserDefaults.standard.set(engine.rawValue, forKey: "docxEngine") }
   }
   @Published var docs = [Source]()
-  @Published var o = Options() { didSet { index = 0 } }
+  @Published var o = Options() {
+    didSet {
+      guard !only, oldValue.up != o.up else { return }
+      let previous = Plan(counts: counts, options: oldValue, selection: chosen).faces
+      guard previous.indices.contains(index), let anchor = previous[index].pages.first else {
+        index = 0
+        return
+      }
+      index = faces.firstIndex { $0.doc == previous[index].doc && $0.pages.contains(anchor) } ?? 0
+    }
+  }
   @Published var index = 0
   @Published var copies = 1
   @Published var tab = 0
@@ -128,13 +118,39 @@ enum Spool {
   @Published var note = ""
   @Published var error = ""
   @Published var report = ""
-  @Published var history = [String]()
+  @Published var history = [TrackedJob]()
   @Published var showFiles = false
   @Published var savePreset = false
   @Published var confirm = false
   @Published var busy = false
-  @Published var back: Data?
-  var lockedOptions = Options()
+  @Published var back: PendingBack?
+  var frontJob: TrackedJob? { history.first { $0.id == back?.frontID } }
+  private var checkingJobs = false
+  func refreshJobs(manual: Bool = false) async {
+    guard !checkingJobs else { return }
+    let active = history.filter { $0.polling || (manual && !$0.state.terminal) }
+    guard !active.isEmpty else { return }
+    checkingJobs = true
+    defer { checkingJobs = false }
+    let queues = Set(active.map { $0.queue })
+    let results = await Task.detached(priority: .utility) {
+      Dictionary(uniqueKeysWithValues: queues.map { ($0, JobState.read($0)) })
+    }.value
+    // A new submission may have arrived while CUPS was responding.
+    applyJobStates(results, to: Set(active.map { $0.id }))
+  }
+  func applyJobStates(_ results: [String: [Int32: JobState]], to ids: Set<UUID>) {
+
+    for i in history.indices where ids.contains(history[i].id) {
+      let job = history[i]
+      history[i].update(results[job.queue]?[job.number])
+    }
+    if let front = frontJob, front.state.terminal && !front.state.allowsBack {
+      back = nil
+      note = tr("Backs not sent")
+      error = tr("Front job failed or was canceled. Backs were not sent.")
+    }
+  }
   @Published var presets = Preset.standard {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "presets") }
   }
@@ -174,16 +190,48 @@ enum Spool {
   var summary: String {
     if let chosen {
       return tr(
-        "Selected pages: %@ · Copies: %@ · Sheets: %@", chosen.count, copies, plan.fronts.count)
+        "Selected pages: %@ · Copies: %@ · Sheets: %@", chosen.count, copies, plan.sheets)
     }
     return tr(
-      "Files: %@ · Copies: %@ · Sheets: %@", only ? 1 : docs.count, copies, plan.fronts.count)
+      "Files: %@ · Copies: %@ · Sheets: %@", only ? 1 : docs.count, copies, plan.sheets)
   }
   func attempt(_ block: () throws -> Void) {
     do { try block() } catch { self.error = error.localizedDescription }
   }
+  private struct Draft {
+    let docs: [Source], options: Options, mode: PageMode, range: String
+    let index: Int, copies: Int, zoom: Double, quick: Bool, tab: Int, queue: String
+  }
+  private var drafts = [Draft]()
+  var hasDraft: Bool { !drafts.isEmpty }
+  func leaveQuick() {
+    guard !busy, back == nil else { return }
+    if let draft = drafts.popLast() {
+      docs = draft.docs
+      pageMode = draft.mode
+      rangeText = draft.range
+      o = draft.options
+      index = draft.index
+      copies = draft.copies
+      zoom = draft.zoom
+      tab = draft.tab
+      quick = draft.quick
+      if !draft.queue.isEmpty && queue != draft.queue {
+        // Restore even a missing printer so we cannot silently redirect the original job.
+        queue = draft.queue
+        UserDefaults.standard.set(queue, forKey: "printQueue")
+        report = ""
+        refreshPrinters()
+      }
+    } else {
+      quick = false
+      tab = 0
+    }
+    note = ""
+  }
+
   func load(_ urls: [URL], external: Bool = false) {
-    guard !busy && back == nil else {
+    guard !busy && back == nil && !confirm else {
       error = tr("Finish the current print job first.")
       return
     }
@@ -258,10 +306,21 @@ enum Spool {
     guard !added.isEmpty else { return }
     // A print-dialog job must never include earlier documents.
     if external || quick {
+      if !docs.isEmpty {
+        drafts.append(
+          Draft(
+            docs: docs, options: o, mode: pageMode, range: rangeText, index: index, copies: copies,
+            zoom: zoom, quick: quick, tab: tab, queue: queue))
+      }
       docs = added
       quick = true
+    } else if !docs.isEmpty {
+      editQueue { $0 += added }
+      tab = 0
+      note = ""
+      return
     } else {
-      docs += added
+      docs = added
     }
     tab = 0
     index = 0
@@ -269,6 +328,40 @@ enum Spool {
     rangeText = ""
     copies = 1
     note = ""
+  }
+  // Preserve the same source pages when the user reorders files in the queue.
+  func editQueue(_ change: (inout [Source]) -> Void) {
+    let oldDocs = docs
+    let selected = chosen
+    let anchor = focus
+    var updated = docs
+    change(&updated)
+    docs = updated
+    index = 0
+    if let selected {
+      var starts = [UUID: Int]()
+      var start = 0
+      for doc in oldDocs {
+        starts[doc.id] = start
+        start += doc.document.pageCount
+      }
+      var kept = [Int]()
+      var base = 0
+      for doc in updated {
+        let length = doc.document.pageCount
+        if let old = starts[doc.id] {
+          for i in 0..<length where selected.contains(old + i) { kept.append(base + i) }
+        }
+        base += length
+      }
+      rangeText = PageRanges.label(kept)
+    }
+    if let anchor, let source = updated.firstIndex(where: { $0.id == oldDocs[anchor.doc].id }) {
+      index = faces.firstIndex { $0.doc == source && $0.pages.contains(anchor.pages[0]) } ?? 0
+    } else if only && !updated.isEmpty {
+      pageMode = .ranges
+      rangeText = ""
+    }
   }
   func open() {
     let p = NSOpenPanel()
@@ -354,46 +447,72 @@ enum Spool {
     panel.allowedContentTypes = [.pdf]
     panel.nameFieldStringValue = "TankPrint.pdf"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    attempt {
-      let output = only ? plan.fronts.prefix(1).map { $0 } : faces
-      try Renderer.pdf(docs, output, o).write(to: url, options: .atomic)
-      note = tr("Exported one PDF in reading order")
+    let output = only ? plan.fronts : faces
+    let sources = docs
+    let options = o
+    busy = true
+    note = tr("Exporting PDF…")
+    Task {
+      defer { busy = false }
+      do {
+        try await Task.detached(priority: .userInitiated) {
+          let temp = url.deletingLastPathComponent().appendingPathComponent(
+            "." + UUID().uuidString + ".pdf")
+          defer { try? FileManager.default.removeItem(at: temp) }
+          try Renderer.write(sources, output, options, to: temp)
+          guard rename(temp.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          }
+        }.value
+        note = tr("Exported one PDF in reading order")
+      } catch {
+        self.error = error.localizedDescription
+        note = ""
+      }
     }
   }
   func printJob() {
-    guard !busy, back != nil || canSubmit else {
+    guard !busy else { return }
+    if back != nil {
+      guard frontJob?.state.allowsBack == true else { return }
+    } else if !canSubmit {
       error = tr("Select an available print queue first.")
       return
     }
-    let target = back == nil ? queue : backQueue
     busy = true
     let pending = back
-    let opts = pending == nil ? o : lockedOptions
     let job = plan
+    let request = pending?.request ?? Submission(queue: queue, options: o, copies: job.copies)
     let sources = docs
     note = tr("Preparing to print…")
     Task {
+      defer { busy = false }
       do {
         let result = try await Task.detached(priority: .userInitiated) {
-          () throws -> (String, Data?) in
+          () throws -> (Int32, PrintFiles?) in
+          if let pending { return (try request.send(pending.files.back), nil) }
           for id in Set(job.faces.map { $0.doc }) {
             if let ref = sources[id].word { try WordConverter.shared.verify(ref) }
           }
-          if let pending { return (try Spool.send(pending, opts, queue: target), nil) }
-          let front = try Renderer.pdf(sources, job.fronts, opts)
-          let back = job.backs.isEmpty ? nil : try Renderer.pdf(sources, job.backs, opts)
-          return (try Spool.send(front, opts, queue: target), back)
+          let files = try PrintFiles()
+          try Renderer.write(sources, job.fronts, request.options, to: files.front)
+          if !job.backs.isEmpty {
+            try Renderer.write(sources, job.backs, request.options, to: files.back)
+          }
+          let number = try request.send(files.front)
+          try? FileManager.default.removeItem(at: files.front)
+          return (number, job.backs.isEmpty ? nil : files)
         }.value
-        lockedOptions = opts
-        backQueue = target
-        back = result.1
-        note = tr("Sent to print queue")
-        history.insert(Date().formatted() + "  " + target + "  " + result.0, at: 0)
+        let record = TrackedJob(
+          queue: request.queue, number: result.0,
+          pass: pending != nil ? .backs : (result.1 == nil ? .single : .fronts))
+        history.insert(record, at: 0)
+        back = result.1.map { PendingBack(files: $0, frontID: record.id, request: request) }
+        note = tr("Sent to print queue") + " #\(record.number)"
       } catch {
         self.error = error.localizedDescription
         note = tr("Submission failed. Check the print queue before retrying.")
       }
-      busy = false
     }
   }
   func service() {

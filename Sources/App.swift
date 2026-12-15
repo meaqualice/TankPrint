@@ -29,6 +29,7 @@ import UniformTypeIdentifiers
 final class FormState: ObservableObject {
   @Published var name = ""
   @Published var stopping = false
+  @Published var verifyFronts = false
 }
 struct StudioView: View {
   @ObservedObject var s: Studio
@@ -69,25 +70,27 @@ struct StudioView: View {
       Divider()
       HStack {
         if s.busy { ProgressView().controlSize(.small) }
-        if s.back != nil {
-          Label(
-            tr(
-              "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
-            ), systemImage: "rectangle.portrait.rotate")
+        if let front = s.frontJob {
+          VStack(alignment: .leading) {
+            Text(front.status).font(.headline)
+            Label(
+              tr(
+                "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
+              ), systemImage: "rectangle.portrait.rotate"
+            ).font(.caption)
+          }
           Spacer()
           Button(tr("Skip Backs")) { form.stopping = true }
-          Button(tr("Print Backs")) { s.printJob() }.buttonStyle(.borderedProminent)
+          Button(tr("Print Backs")) {
+            if front.state == .unknown { form.verifyFronts = true } else { s.printJob() }
+          }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
         } else {
           Text(s.note).foregroundStyle(.secondary).lineLimit(2)
           Spacer()
           if s.tab == 0 || s.quick {
             Text(s.summary).monospacedDigit()
             if s.quick {
-              Button(tr("Cancel")) {
-                s.docs = []
-                s.quick = false
-                s.note = ""
-              }
+              Button(s.hasDraft ? tr("Return to Queue") : tr("Cancel")) { s.leaveQuick() }
             }
             Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
             Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
@@ -95,6 +98,12 @@ struct StudioView: View {
           }
         }
       }.disabled(s.busy).padding(14)
+    }
+    .task {
+      while !Task.isCancelled {
+        await s.refreshJobs()
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      }
     }
     .task {
       s.refreshPrinters()
@@ -118,10 +127,16 @@ struct StudioView: View {
             Label(tr("Files (%@)", s.docs.count), systemImage: "list.number")
           }.disabled(s.busy || s.back != nil)
         }
-        Button(s.quick ? tr("Control Center") : tr("Quick Print")) {
-          s.tab = 0
-          s.quick.toggle()
-        }
+        Button(
+          s.quick ? (s.hasDraft ? tr("Return to Queue") : tr("Control Center")) : tr("Quick Print")
+        ) {
+          if s.quick {
+            s.leaveQuick()
+          } else {
+            s.tab = 0
+            s.quick = true
+          }
+        }.disabled(s.busy || s.back != nil)
       }
     }
     .sheet(isPresented: $s.showFiles) { fileList }
@@ -144,6 +159,12 @@ struct StudioView: View {
         s.presets.append(Preset(name: n, settings: s.o))
       }
     }
+    .alert(tr("Did all front sides print?"), isPresented: $form.verifyFronts) {
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Print Backs")) { s.printJob() }
+    } message: {
+      Text(tr("CUPS cannot confirm this job. Check every sheet before continuing."))
+    }
     .alert(tr("Discard the unprinted backs?"), isPresented: $form.stopping) {
       Button(tr("Discard"), role: .destructive) {
         s.back = nil
@@ -156,7 +177,11 @@ struct StudioView: View {
       Button(tr("Print")) { s.printJob() }
     } message: {
       Text(
-        (s.pageMode == .ranges ? tr("Page range: %@\n", s.rangeText) : "")
+        (s.only
+          ? tr(
+            "File: %@ · Page: %@\n", s.focus.map { s.docs[$0.doc].name } ?? "",
+            (s.focus?.pages.first ?? 0) + 1)
+          : (s.pageMode == .ranges ? tr("Page range: %@\n", s.rangeText) : ""))
           + tr(
             "%@ · %@ per side\n%@ · %@ · %@\n%@ · %@\n", s.summary, s.o.up,
             Options.papers[s.o.paper], Options.colors[s.o.color], Options.duplex[s.o.duplex],
@@ -408,20 +433,17 @@ struct StudioView: View {
             Spacer()
             Text(tr("Pages: %@", s.docs[i].document.pageCount))
             Button {
-              s.docs.swapAt(i, i - 1)
-              s.index = 0
+              s.editQueue { $0.swapAt(i, i - 1) }
             } label: {
               Image(systemName: "arrow.up")
             }.disabled(i == 0)
             Button {
-              s.docs.swapAt(i, i + 1)
-              s.index = 0
+              s.editQueue { $0.swapAt(i, i + 1) }
             } label: {
               Image(systemName: "arrow.down")
             }.disabled(i + 1 == s.docs.count)
             Button {
-              s.docs.remove(at: i)
-              s.index = 0
+              s.editQueue { $0.remove(at: i) }
             } label: {
               Image(systemName: "trash")
             }
@@ -473,10 +495,17 @@ struct StudioView: View {
     case 2:
       List {
         Text(tr("Current queue · %@", s.printerTitle))
-        Text(tr("Jobs submitted this session. Check the system queue for progress."))
+        Text(tr("Session jobs · CUPS status does not confirm paper output."))
           .foregroundStyle(.secondary)
-        ForEach(s.history.indices, id: \.self) { i in Text(s.history[i]).textSelection(.enabled) }
+        ForEach(s.history) { job in
+          VStack(alignment: .leading) {
+            Text(job.status)
+            Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(
+              .secondary)
+          }.textSelection(.enabled)
+        }
         Button(tr("Refresh Queue")) {
+          Task { await s.refreshJobs(manual: true) }
           s.attempt {
             s.report = try Spool.run("lpstat", ["-o", s.queue])
             if s.report.isEmpty { s.report = tr("No pending jobs") }

@@ -149,6 +149,8 @@ struct Face {
 }
 struct Plan {
   var faces = [Face](), fronts = [Face](), backs = [Face]()
+  let copies: Int
+  var sheets: Int { fronts.count * copies }
   init(
     counts: [Int], options o: Options, copies: Int = 1, current: (Int, Int)? = nil,
     reverse: Bool = true, selection: IndexSet? = nil
@@ -179,10 +181,10 @@ struct Plan {
         pairs.append((sides[i], Face(d, back, o.duplex == 2)))
       }
     }
-    for _ in 0..<copies {
-      fronts += pairs.map { $0.0 }
-      backs += pairs.map { $0.1 }
-    }
+    // Both passes use the same number of collated copies. Each copy has its own trailing blank.
+    self.copies = copies
+    fronts = pairs.map { $0.0 }
+    backs = pairs.map { $0.1 }
     if backs.allSatisfy({ $0.pages.isEmpty }) { backs = [] }
     if reverse { backs.reverse() }
   }
@@ -192,14 +194,36 @@ enum Renderer {
   static func pdf(_ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool = false) throws
     -> Data
   {
-    var box = CGRect(origin: .zero, size: o.size)
     let result = NSMutableData()
-    guard !faces.isEmpty, let sink = CGDataConsumer(data: result),
-      let out = CGContext(consumer: sink, mediaBox: &box, nil)
-    else { throw Problem(tr("Could not create the print PDF.")) }
+    guard let sink = CGDataConsumer(data: result) else {
+      throw Problem(tr("Could not create the print PDF."))
+    }
+    try render(docs, faces, o, preview: preview, sink: sink)
+    return result as Data
+  }
+
+  // Print and export write directly to a file. Only previews need a Data buffer.
+  static func write(_ docs: [Source], _ faces: [Face], _ o: Options, to url: URL) throws {
+    guard let sink = CGDataConsumer(url: url as CFURL) else {
+      throw Problem(tr("Could not create the print PDF."))
+    }
+    try render(docs, faces, o, preview: false, sink: sink)
+    guard let check = CGPDFDocument(url as CFURL), check.numberOfPages == faces.count else {
+      throw Problem(tr("Could not create the print PDF."))
+    }
+  }
+  private static func render(
+    _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool, sink: CGDataConsumer
+  ) throws {
+    var box = CGRect(origin: .zero, size: o.size)
+    guard !faces.isEmpty, let out = CGContext(consumer: sink, mediaBox: &box, nil) else {
+      throw Problem(tr("Could not create the print PDF."))
+    }
+    defer { out.closePDF() }
     for face in faces {
       try autoreleasepool {
         out.beginPDFPage(nil)
+        defer { out.endPDFPage() }
         if [1, 2, 3, 4].contains(o.color) && !face.pages.isEmpty {
           let s: CGFloat = preview ? 2 : (o.quality == 2 ? 600 : 300) / 72.0
           let w = Int(ceil(box.width * s))
@@ -221,11 +245,8 @@ enum Renderer {
         } else {
           try draw(out, docs, face, o)
         }
-        out.endPDFPage()
       }
     }
-    out.closePDF()
-    return result as Data
   }
   static func draw(_ c: CGContext, _ docs: [Source], _ face: Face, _ o: Options) throws {
     c.saveGState()
@@ -240,7 +261,11 @@ enum Renderer {
       guard let p = docs[face.doc].document.page(at: index) else {
         throw Problem(tr("Could not read page %@.", index + 1))
       }
-      let b = p.bounds(for: .cropBox)
+      // PDFPage.draw handles the crop offset and rotation. Center its displayed extent once.
+      let crop = p.bounds(for: .cropBox)
+      let rotated = p.rotation % 180 != 0
+      let b = CGRect(
+        origin: .zero, size: rotated ? CGSize(width: crop.height, height: crop.width) : crop.size)
       guard b.width > 0, b.height > 0 else { throw Problem(tr("Invalid source page size.")) }
       let turn = o.up > 1 && (r.width > r.height) != (b.width > b.height)
       let sx = (turn ? r.height : r.width) / b.width

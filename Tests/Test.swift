@@ -46,7 +46,7 @@ import PDFKit
     }
     let o = Options(color: 2, duplex: 1, up: 8)
     let p = Plan(counts: [17, 1], options: o, copies: 2)
-    precondition(p.fronts.count == 6 && p.backs.count == 6)
+    precondition(p.sheets == 6 && p.fronts.count == 3 && p.backs.count == 3)
     let one = Plan(counts: [33], options: o, current: (0, 20))
     precondition(one.backs.isEmpty && one.fronts[0].pages == [20])
     for c in 0...5 {
@@ -56,6 +56,62 @@ import PDFKit
       precondition(PDFDocument(data: rendered)?.pageCount == 1)
     }
     precondition(!Options(up: 3).valid)
+    let big = Plan(counts: [32], options: Options(quality: 2), copies: 99)
+    precondition(big.fronts.count == 32 && big.backs.isEmpty && big.sheets == 3168)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".pdf")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Renderer.write([src], big.fronts, Options(color: 0), to: file)
+    precondition(CGPDFDocument(file as CFURL)?.numberOfPages == 32)
+    print("PASS 99 copies, 32 rendered pages, 3168 sheets")
+    try checkCorners()
     print("PASS 颜色、批量、份数、选页和双面补白")
   }
+}
+
+private func checkCorners() throws {
+  var box = CGRect(x: 0, y: 0, width: 400, height: 600)
+  let d = NSMutableData()
+  let cg = CGContext(consumer: CGDataConsumer(data: d)!, mediaBox: &box, nil)!
+  cg.beginPDFPage(nil)
+  for (j, r) in [box, CGRect(x: 100, y: 130, width: 200, height: 320)].enumerated() {
+    for (i, x) in [r.minX + 6, r.maxX - 22].enumerated() {
+      for (k, y) in [r.minY + 6, r.maxY - 22].enumerated() {
+        cg.setFillColor(gray: CGFloat(1 + 2 * i + k + j * 4) / 10, alpha: 1)
+        cg.fill(CGRect(x: x, y: y, width: 16, height: 16))
+      }
+    }
+  }
+  cg.endPDFPage()
+  cg.closePDF()
+  for rotation in [0, 90, 180, 270] {
+    for cropped in [false, true] {
+      let doc = PDFDocument(data: d as Data)!
+      let page = doc.page(at: 0)!
+      if cropped { page.setBounds(CGRect(x: 100, y: 130, width: 200, height: 320), for: .cropBox) }
+      page.rotation = rotation
+      let serialized = doc.dataRepresentation()!
+      let reload = PDFDocument(data: serialized)!
+      let o = Options(color: 0)
+      let data = try Renderer.pdf([Source(reload)], [Face(0, [0])], o)
+      let out = CGPDFDocument(CGDataProvider(data: data as CFData)!)!
+      let ctx = CGContext(
+        data: nil, width: 600, height: 850, bitsPerComponent: 8, bytesPerRow: 600,
+        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+      ctx.setFillColor(gray: 1, alpha: 1)
+      ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 850))
+      ctx.drawPDFPage(out.page(at: 1)!)
+      let b = ctx.data!.assumingMemoryBound(to: UInt8.self)
+      var hits = [Int](repeating: 0, count: 10)
+      for i in 0..<(600 * 850) {
+        let k = Int((Double(b[i]) / 25.5).rounded())
+        if k < 10 { hits[k] += 1 }
+      }
+      let range = cropped ? 5...8 : 1...4
+      precondition(
+        range.allSatisfy { hits[$0] > 80 }, "Missing corner at rotation \(rotation) crop \(cropped)"
+      )
+    }
+  }
+  print("PASS crop offsets and rotations 0/90/180/270")
 }

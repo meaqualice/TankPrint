@@ -2,13 +2,55 @@ import PDFKit
 
 @main struct SampleCheck {
   @MainActor static func main() throws {
-    for id in ["HP_Smart_Tank_510_series", "Second_Queue"] {
-      let args = Spool.arguments(
-        queue: id, file: URL(fileURLWithPath: "test.pdf"), options: Options())
-      precondition(Array(args.prefix(2)) == ["-d", id])
+    if CommandLine.arguments.contains("--jobs") {
+      let states = JobState.read("HP_Smart_Tank_510_series")
+      print("CUPS", cupsLastError().rawValue, "jobs", states.count)
+      return
     }
-    print("PASS 打印命令使用所选队列")
+    for id in ["HP_Smart_Tank_510_series", "Second_Queue"] {
+      let request = Submission(queue: id, options: Options(), copies: 99)
+      precondition(
+        request.queue == id && request.arguments.contains("copies=99")
+          && request.arguments.contains("Collate=True"))
+    }
+    var job = TrackedJob(queue: "A", number: 42, pass: .fronts)
+    for state in [JobState.pending, .held, .processing, .stopped] {
+      job.update(state)
+      precondition(job.polling && !job.state.allowsBack)
+    }
+    job.update(nil)
+    precondition(!job.state.allowsBack)
+    job.update(nil)
+    job.update(nil)
+    precondition(job.state == .unknown && job.state.allowsBack)
+    for state in [JobState.canceled, .aborted, .completed] {
+      var finished = job
+      finished.update(state)
+      finished.update(nil)
+      precondition(
+        !finished.polling && finished.state == state
+          && finished.state.allowsBack == (state == .completed))
+    }
+    var files: PrintFiles? = try PrintFiles()
+    let path = files!.folder.path
+    try Data([42]).write(to: files!.back)
+    files = nil
+    precondition(!FileManager.default.fileExists(atPath: path))
+    print("PASS 所选队列、逐份打印、CUPS 状态、背面保护和临时文件清理")
     let studio = Studio()
+    studio.history = [
+      TrackedJob(queue: "A", number: 42, pass: .fronts),
+      TrackedJob(queue: "B", number: 42, pass: .single),
+    ]
+    studio.back = PendingBack(
+      files: try PrintFiles(), frontID: studio.history[0].id,
+      request: Submission(queue: "A", options: Options(), copies: 2))
+    let ids = Set(studio.history.map { $0.id })
+    studio.applyJobStates(["A": [42: .pending], "B": [42: .completed]], to: ids)
+    precondition(studio.frontJob?.state == .pending && studio.history[1].state == .completed)
+    studio.applyJobStates(["A": [42: .canceled]], to: ids)
+    precondition(studio.back == nil && !studio.error.isEmpty)
+    studio.error = ""
     studio.sample()
     precondition(studio.counts == [32])
     for n in [8, 16] {
@@ -19,6 +61,40 @@ import PDFKit
       print("PASS 32 页样稿", n, "合一")
     }
 
+    studio.pageMode = .single
+    studio.index = 11
+    studio.copies = 3
+    studio.o = Options(paper: 2, quality: 2, up: 4)
+    precondition(studio.plan.fronts.map { $0.pages } == [[11]] && studio.plan.sheets == 3)
+    let original = studio.docs[0].id
+    let url = URL(fileURLWithPath: "build/Sample-8.pdf")
+    studio.load([url], external: true)
+    precondition(studio.quick && studio.hasDraft && studio.counts == [4] && studio.copies == 1)
+    studio.o = Options(up: 16)
+    studio.load([url], external: true)
+    studio.leaveQuick()
+    precondition(studio.quick && studio.counts == [4])
+    studio.leaveQuick()
+    precondition(
+      !studio.quick && !studio.hasDraft && studio.docs[0].id == original && studio.only
+        && studio.index == 11 && studio.copies == 3 && studio.o.up == 4)
+    studio.load([url])
+    studio.editQueue { $0.reverse() }
+    precondition(studio.focus?.doc == 1 && studio.focus?.pages == [11])
+    studio.pageMode = .ranges
+    studio.rangeText = "1,6-7"
+    studio.editQueue { $0.reverse() }
+    precondition(studio.chosen == IndexSet([1, 2, 32]))
+    studio.pageMode = .single
+    studio.index = 32
+    studio.editQueue { $0.removeLast() }
+    precondition(!studio.canPrint)
+    studio.pageMode = .all
+    studio.index = 3
+    studio.o.up = 8
+    precondition(studio.focus?.pages.contains(12) == true)
+    studio.copies = 1
+    print("PASS 单页锁定、嵌套快速打印恢复、重排与删除、拼版定位")
     studio.pageMode = .ranges
     studio.o = Options(color: 0, duplex: 1, up: 4)
     for invalid in ["", "0", "9-3", "33", "1,,2", "3-", "1-4, x", "1-4,"] {

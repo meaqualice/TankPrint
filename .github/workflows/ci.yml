@@ -10,7 +10,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Run offline regression tests
         run: ./build.sh test
       - name: Build and verify the application

@@ -1,0 +1,146 @@
+import PDFKit
+import SwiftUI
+
+// Compiled only in the test app. All queue callbacks are isolated from CUPS.
+@MainActor enum WindowHarness {
+  static let root = try! PrintFiles()
+  static var started = false
+
+  static func workspace() -> Workspace {
+    let printer = Printer(
+      id: "Simulated", name: "Test queue", isDefault: true, paused: false,
+      accepting: true, reportedOffline: false, network: false)
+    let caps = PrinterCapabilities(papers: [.a4], fromQueue: true)
+    let transport = PrintTransport(
+      list: { [printer] }, inspect: { _ in (.ready, caps) },
+      spool: { _, _, _ in fatalError("Unexpected submission") })
+    func session(_ folder: String) -> Studio {
+      let store = RecoveryStore(folder: root.folder.appendingPathComponent(folder))
+      return Studio(
+        recovery: store, initialQueue: printer.id,
+        readJobs: { _ in QueueSnapshot(states: [printer.id: [901: .completed]]) },
+        send: { _, _ in fatalError("Print was not canceled") },
+        transport: transport, control: { _, _ in fatalError("Unexpected job action") })
+    }
+    do {
+      let source = try TestCharts.make(calibration: true)
+      let options = caps.adjusted(Options(color: 0, duplex: 1))
+      let plan = Plan(counts: [4], options: options)
+      try Renderer.write([source], plan.fronts, options, to: root.front)
+      try Renderer.write([source], plan.backs, options, to: root.back)
+      let store = RecoveryStore(folder: root.folder.appendingPathComponent("Quick"))
+      var record = try store.stage(
+        root, Submission(queue: printer.id, options: options, copies: 1, profile: caps))
+      record.front = 901
+      try store.save(record)
+      let pair = Workspace(main: session("Main"), quick: session("Quick"))
+      pair.main.docs = [source]
+      pair.main.o = Options(color: 0)
+      return pair
+    } catch { fatalError("Fixture: \(error)") }
+  }
+
+  static func start(_ pair: Workspace, open: @escaping (String) -> Void) {
+    guard !started else { return }
+    started = true
+    Task {
+      do {
+        try await run(pair, open: open)
+        print(
+          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, close and job manager"
+        )
+        fflush(stdout)
+        exit(0)
+      } catch {
+        fputs("FAIL window test: \(error.localizedDescription)\n", stderr)
+        exit(1)
+      }
+    }
+  }
+
+  static func run(_ pair: Workspace, open: (String) -> Void) async throws {
+    let m = pair.main
+    let q = pair.quick
+    func window(_ name: String) -> NSWindow? {
+      NSApp.windows.first { $0.isVisible && $0.title.contains(name) && $0.sheetParent == nil }
+    }
+    func wait(_ name: String, until predicate: () -> Bool) async throws {
+      for _ in 0..<250 {
+        if predicate() { return }
+        try await Task.sleep(for: .milliseconds(40))
+      }
+      let windows = NSApp.windows.filter(\.isVisible).map {
+        "\($0.title) key=\($0.isKeyWindow) sheet=\($0.attachedSheet != nil)"
+      }
+      throw Problem(
+        "\(name) timed out. active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
+      )
+    }
+    func key(_ text: String, _ code: UInt16, _ command: Bool, _ w: NSWindow) throws -> NSEvent {
+      guard
+        let event = NSEvent.keyEvent(
+          with: .keyDown,
+          location: .zero, modifierFlags: command ? .command : [],
+          timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: w.windowNumber, context: nil, characters: text,
+          charactersIgnoringModifiers: text,
+          isARepeat: false, keyCode: code)
+      else { throw Problem("No key window for key \(code)") }
+      return event
+    }
+    func checkPrint(_ target: NSWindow, _ owner: Studio, _ other: Studio) async throws {
+      target.makeKeyAndOrderFront(nil)
+      target.makeKey()
+      target.makeMain()
+      // No system key window exists in an inactive desktop session. In that
+      // case exercise the front-window route with the real menu and sheets.
+      if !NSApp.isActive {
+        target.orderFrontRegardless()
+        target.makeFirstResponder(target.contentView)
+      }
+      try await wait("focus \(target.title)") {
+        (target.isKeyWindow || (!NSApp.isActive && NSApp.orderedWindows.first === target))
+          && owner.idle && !owner.readingCapabilities
+      }
+      try await Task.sleep(for: .milliseconds(250))
+      NSApp.mainMenu?.update()
+      guard NSApp.mainMenu?.performKeyEquivalent(with: try key("p", 35, true, target)) == true
+      else {
+        throw Problem("Command-P missing for \(target.title)")
+      }
+      try await wait("Command-P \(target.title)") {
+        owner.confirm && !other.confirm && target.attachedSheet != nil
+      }
+      try await Task.sleep(for: .milliseconds(250))
+      let escape = try key("\u{1b}", 53, false, target.attachedSheet!)
+      if !target.attachedSheet!.performKeyEquivalent(with: escape) { NSApp.sendEvent(escape) }
+      try await wait("Cancel \(target.title)") { !owner.confirm && target.attachedSheet == nil }
+    }
+
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
+    try await wait("recover quick window") {
+      window("Quick Print") != nil && q.frontJob?.state == .completed && !m.readingCapabilities
+    }
+    guard let quick = window("Quick Print"),
+      let main = window("Print Documents") ?? window("TankPrint")
+    else { throw Problem("Missing windows") }
+    guard q.back != nil && q.recovery.exists && m.back == nil else {
+      throw Problem("Recovery owner")
+    }
+    q.discardBack()
+    // Deliver the same URL callback as Launch Services on the main thread.
+    // This test app never registers itself as a PDF handler.
+    NSApp.delegate?.application?(NSApp, open: [root.front])
+    try await wait("open document") { q.total == 2 && m.total == 4 && q.idle }
+    try await checkPrint(main, m, q)
+    try await checkPrint(quick, q, m)
+    quick.performClose(nil)
+    try await wait("close quick") { !quick.isVisible }
+    open("jobs")
+    try await wait("job manager") { window("Print Jobs") != nil }
+    guard q.history.first?.number == 901, m.history.isEmpty, !q.recovery.exists else {
+      throw Problem("Lost history or unexpected submission")
+    }
+  }
+}

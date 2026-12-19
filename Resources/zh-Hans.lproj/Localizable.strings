@@ -386,3 +386,4 @@
 "Import Successful Files Only" = "仅导入成功的文件";
 "Remove Local Copy" = "移除本地副本";
 "This removes local retry and recovery files only. It does not cancel the system job." = "只删除本地重试和恢复文件。系统队列中的作业会保留。";
+"The operation timed out. Try again." = "操作超时，请重试。";

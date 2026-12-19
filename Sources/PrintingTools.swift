@@ -132,6 +132,7 @@ struct ReviewSnapshot {
 }
 
 struct Preflight {
+  init(failure: String) { errors = [failure] }
   var errors = [String]()
   var warnings = [String]()
   var files = [String]()

@@ -75,7 +75,7 @@ struct PrintTransport {
   let spool: (String, URL, [String]) throws -> Int32
   static let live = PrintTransport(
     list: PrinterService.list, inspect: PrinterService.inspect,
-    spool: Submission.spool)
+    spool: { try Submission.spool($0, $1, $2, connection: nil) })
 }
 
 struct Submission: Codable, Equatable {
@@ -147,7 +147,8 @@ struct Submission: Codable, Equatable {
     return try transport.spool(queue, file, fresh)
   }
 
-  fileprivate static func spool(_ queue: String, _ file: URL, _ arguments: [String]) throws -> Int32
+  static func spool(_ queue: String, _ file: URL, _ arguments: [String], connection: OpaquePointer?)
+    throws -> Int32
   {
     var opts: UnsafeMutablePointer<cups_option_t>?
     var count: Int32 = 0
@@ -156,7 +157,7 @@ struct Submission: Codable, Equatable {
       let pair = arg.split(separator: "=", maxSplits: 1)
       count = cupsAddOption(String(pair[0]), String(pair[1]), count, &opts)
     }
-    let number = cupsPrintFile2(nil, queue, file.path, "TankPrint", count, opts)
+    let number = cupsPrintFile2(connection, queue, file.path, "TankPrint", count, opts)
     guard number > 0 else { throw Problem(String(cString: cupsLastErrorString())) }
     return number
   }

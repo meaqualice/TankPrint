@@ -3,7 +3,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Spool {
-  static func run(_ executable: String, _ args: [String]) throws -> String {
+  static func run(_ executable: String, _ args: [String], operation: BlockOperation? = nil) throws
+    -> String
+  {
+    if operation?.isCancelled == true { throw CancellationError() }
     let p = Process()
     let pipe = Pipe()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/" + executable)
@@ -12,8 +15,16 @@ enum Spool {
     p.standardError = pipe
     p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin"]
     try p.run()
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+    timer.setEventHandler {
+      if operation?.isCancelled == true && p.isRunning { p.terminate() }
+    }
+    timer.resume()
+    defer { timer.cancel() }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
+    if operation?.isCancelled == true { throw CancellationError() }
     let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     guard p.terminationStatus == 0 else {
       throw Problem(text.isEmpty ? tr("Printing service unavailable") : text)
@@ -25,6 +36,7 @@ enum Spool {
 
 @MainActor final class Studio: ObservableObject {
   weak var peer: Studio?
+  weak var sceneWindow: NSWindow?
   var independent = false
   var pendingImports = [[URL]]()
   @Published var thumbnails = false
@@ -63,7 +75,6 @@ enum Spool {
       UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.key)
       if let peer, peer.language != language { peer.language = language }
       note = ""
-      report = ""
     }
   }
   @Published var checkingUpdate = false
@@ -138,42 +149,67 @@ enum Spool {
   }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
+    if queue != id { capabilities = PrinterCapabilities() }
     queue = id
     UserDefaults.standard.set(id, forKey: "printQueue")
-    report = ""
     note = ""
     refreshPrinters()
   }
-  func refreshPrinters(automatic: Bool = false) {
-    if automatic && (refreshing || showCalibration) { return }
+  private let transport: PrintTransport
+  private var refreshTask: Task<Void, Never>?
+  func cancelRefresh() {
     generation += 1
+    refreshTask?.cancel()
+    refreshTask = nil
+    refreshing = false
+    if readingCapabilities {
+      readingCapabilities = false
+      deviceState = .unknown
+    }
+  }
+
+  func refreshPrinters(automatic: Bool = false, seconds: Double = 12) {
+    if automatic && (refreshing || showCalibration) { return }
+    cancelRefresh()
     let request = generation
+    let lookup = transport
     refreshing = true
     if !automatic {
       deviceState = .checking
       readingCapabilities = true
       adjustment = ""
     }
-    Task {
-      let list = await Task.detached(priority: .utility) { PrinterService.list() }.value
-      guard request == generation else { return }
-      if queue.isEmpty { queue = Printer.preferred(list, saved: "") }
-      printers = list
-      guard let selected = printer else {
-        deviceState = .unknown
-        installCapabilities(PrinterCapabilities())
-        refreshing = false
-        report = ""
-        return
+    refreshTask = Task {
+      defer {
+        if request == generation {
+          refreshing = false
+          readingCapabilities = false
+          refreshTask = nil
+        }
       }
-      let (state, profile) = await Task.detached(priority: .utility) {
-        PrinterService.inspect(selected)
-      }.value
-      guard request == generation, selected.id == queue else { return }
-      deviceState = state
-      refreshing = false
-      if automatic && (busy || back != nil) { return }
-      if !automatic || capabilities != profile { installCapabilities(profile) }
+      do {
+        let list = try await BackgroundRead.run(seconds: seconds) { _ in lookup.list() }
+        guard request == generation else { return }
+        if queue.isEmpty { queue = Printer.preferred(list, saved: "") }
+        printers = list
+        guard let selected = printer else {
+          deviceState = .unknown
+          installCapabilities(PrinterCapabilities())
+          return
+        }
+        let (state, profile) = try await BackgroundRead.run(seconds: seconds) { _ in
+          lookup.inspect(selected)
+        }
+        guard request == generation, selected.id == queue else { return }
+        deviceState = state
+        if automatic && (busy || back != nil) { return }
+        if !automatic || capabilities != profile { installCapabilities(profile) }
+      } catch is CancellationError {
+      } catch {
+        guard request == generation else { return }
+        deviceState = .unknown
+        adjustment = error.localizedDescription
+      }
     }
   }
   @Published var engine =
@@ -220,28 +256,40 @@ enum Spool {
   }
   var only: Bool { pageMode == .single }
   var total: Int { counts.reduce(0, +) }
-  var rangeError: String? {
-    guard pageMode == .ranges, !docs.isEmpty else { return nil }
-    do {
-      _ = try PageRanges.parse(rangeText, total: total)
-      return nil
-    } catch { return error.localizedDescription }
+  private struct RangeKey: Equatable {
+    let text: String
+    let total: Int
+    let language: String
   }
-  var chosen: IndexSet? {
-    guard pageMode == .ranges else { return nil }
-    return (try? PageRanges.parse(rangeText, total: total)) ?? IndexSet()
+  private var parsed: (RangeKey, IndexSet, String?)?
+  private var parsedRange: (RangeKey, IndexSet, String?) {
+    let key = RangeKey(text: rangeText, total: total, language: language.code)
+    if let parsed, parsed.0 == key { return parsed }
+    let result: (RangeKey, IndexSet, String?)
+    do { result = (key, try PageRanges.parse(rangeText, total: key.total), nil) } catch {
+      result = (key, IndexSet(), error.localizedDescription)
+    }
+    parsed = result
+    return result
   }
+  var rangeError: String? { pageMode == .ranges && !docs.isEmpty ? parsedRange.2 : nil }
+  var chosen: IndexSet? { pageMode == .ranges ? parsedRange.1 : nil }
   var canPrint: Bool { o.valid && o.fitsGrid && !docs.isEmpty && rangeError == nil && focus != nil }
   var isBack: Bool {
     let list = faces
     guard list.indices.contains(index) else { return false }
-    return list.prefix(index).filter { $0.doc == list[index].doc }.count % 2 == 1
+    var start = 0
+    var end = index
+    while start < end {
+      let mid = (start + end) / 2
+      if list[mid].doc < list[index].doc { start = mid + 1 } else { end = mid }
+    }
+    return (index - start) % 2 == 1
   }
   @Published var boundary = false
   @Published var zoom = 1.0
   @Published var note = ""
   @Published var error = ""
-  @Published var report = ""
   @Published var history = [TrackedJob]()
   @Published var showFiles = false
   @Published var savePreset = false
@@ -294,7 +342,13 @@ enum Spool {
     checkingJobs = true
     defer { checkingJobs = false }
     let read = readJobs
-    let snapshot = await Task.detached(priority: .utility) { read(active) }.value
+    let snapshot: QueueSnapshot
+    do {
+      snapshot = try await BackgroundRead.run(seconds: 12) { _ in read(active) }
+    } catch is CancellationError { return } catch {
+      if manual { self.error = error.localizedDescription }
+      return
+    }
     // A new submission may have arrived while CUPS was responding.
     let ids = Set(active.map { $0.id })
     for i in history.indices where ids.contains(history[i].id) {
@@ -409,21 +463,29 @@ enum Spool {
       o.color = 1
     }
   }
+  @Published private(set) var importing = false
+  private var importTask: Task<Void, Never>?
   private var conversionID: UUID?
+  func cancelImport() {
+    conversionID = nil
+    importTask?.cancel()
+  }
+  var importFile: (URL) throws -> Source = { try Source(url: $0) }
+  var fileTimeout: Double = 90
   private func convertDocument(_ url: URL, _ engine: DocumentEngine, _ index: Int, _ count: Int)
     async throws -> WordResult
   {
     let id = UUID()
     conversionID = id
     defer { conversionID = nil }
-    return try await Task.detached {
+    return try await BackgroundRead.run(seconds: 180) { _ in
       try WordConverter.shared.convert(url, engine: engine) { stage in
         Task { @MainActor in
           guard self.conversionID == id else { return }
           self.note = tr("%@ · %@ · %@/%@", engine.rawValue, stage, index, count)
         }
       }
-    }.value
+    }
   }
   let readJobs: ([TrackedJob]) -> QueueSnapshot
   init(
@@ -435,6 +497,7 @@ enum Spool {
   ) {
     legacyReverse = UserDefaults.standard.object(forKey: "reverse") as? Bool ?? true
     self.readJobs = readJobs
+    self.transport = transport
     self.recovery = recovery
     self.sendFile = { job, file, gate in
       if let send {
@@ -462,27 +525,47 @@ enum Spool {
     restoreBack()
   }
   var counts: [Int] { docs.map { $0.document.pageCount } }
-  var faces: [Face] {
+  private struct PlanKey: Equatable {
+    let documents: [UUID], counts: [Int]
+    let options: Options
+    let selected: IndexSet?
+    let single, reverse, rotate: Bool
+    let copies: Int
+  }
+  // One full imposition per session. Single-page navigation still shows all
+  // originals, while its small print plan contains only the chosen page.
+  private var lastPlan: (PlanKey, Plan, [Face])?
+  private(set) var planBuilds = 0
+  private var imposition: (PlanKey, Plan, [Face]) {
     var layout = o
     if only {
       layout.layout.mode = .grid
       layout.up = 1
     }
-    let preview = Plan(
-      counts: counts, options: layout, rotateBack: calibration?.rotate ?? false,
-      selection: chosen)
-    return only ? preview.faces : preview.previewFaces
+    let key = PlanKey(
+      documents: docs.map(\.id), counts: counts, options: layout,
+      selected: chosen, single: only, reverse: reverse, rotate: calibration?.rotate ?? false,
+      copies: copies)
+    if let lastPlan, lastPlan.0 == key { return lastPlan }
+    let value = Plan(
+      counts: key.counts, options: layout, copies: copies,
+      reverse: reverse, rotateBack: key.rotate, selection: key.selected)
+    planBuilds += 1
+    let result = (key, value, only ? value.faces : value.previewFaces)
+    lastPlan = result
+    return result
   }
+  var faces: [Face] { imposition.2 }
   var focus: Face? {
     let f = faces
     return f.indices.contains(index) ? f[index] : nil
   }
   var plan: Plan {
-    let selected = only ? focus.map { ($0.doc, $0.pages[0]) } : nil
+    if !only { return imposition.1 }
+    let selected = focus.map { ($0.doc, $0.pages[0]) }
     return Plan(
-      counts: counts, options: o, copies: copies, current: selected, reverse: reverse,
-      rotateBack: calibration?.rotate ?? false,
-      selection: chosen)
+      counts: counts, options: o, copies: copies, current: selected,
+      reverse: reverse, rotateBack: calibration?.rotate ?? false)
   }
   var reviewInputs: ReviewInputs {
     ReviewInputs(
@@ -525,9 +608,7 @@ enum Spool {
   func copyDraft(from source: Studio) {
     guard idle, docs.isEmpty else { return }
     docs = source.docs
-    generation += 1
-    refreshing = false
-    readingCapabilities = false
+    cancelRefresh()
     queue = source.queue
     deviceState = source.deviceState
     printers = source.printers
@@ -571,8 +652,8 @@ enum Spool {
       if !draft.queue.isEmpty && queue != draft.queue {
         // Restore even a missing printer so we cannot silently redirect the original job.
         queue = draft.queue
+        capabilities = PrinterCapabilities()
         UserDefaults.standard.set(queue, forKey: "printQueue")
-        report = ""
         refreshPrinters()
       } else if printer != nil {
         applySettings(o)
@@ -633,8 +714,12 @@ enum Spool {
     busy = true
     showFiles = false
     let preferred = engine
-    Task {
+    let read = importFile
+    importing = true
+    importTask = Task {
       defer {
+        importing = false
+        importTask = nil
         busy = false
         processImports()
       }
@@ -643,8 +728,12 @@ enum Spool {
       var hits = 0
       for (i, url) in urls.enumerated() {
         do {
+          try Task.checkCancellation()
           if url.pathExtension.lowercased() == "docx" {
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            let exists = try await BackgroundRead.run(seconds: fileTimeout) { _ in
+              FileManager.default.fileExists(atPath: url.path)
+            }
+            guard exists else {
               throw CocoaError(.fileReadNoSuchFile)
             }
             note = tr("Converting with %@ (%@/%@)", preferred.rawValue, i + 1, urls.count)
@@ -659,7 +748,7 @@ enum Spool {
             if result.reused { hits += 1 }
           } else {
             note = tr("Opening %@ of %@", i + 1, urls.count)
-            let source = try await Task.detached { try Source(url: url) }.value
+            let source = try await BackgroundRead.run(seconds: fileTimeout) { _ in try read(url) }
             added.append(source)
           }
         } catch is CancellationError {
@@ -668,6 +757,10 @@ enum Spool {
         } catch {
           failures.append(url.lastPathComponent + " — " + error.localizedDescription)
         }
+      }
+      guard !Task.isCancelled else {
+        note = tr("Batch import canceled")
+        return
       }
       if !failures.isEmpty {
         note = tr("Import incomplete")
@@ -847,20 +940,33 @@ enum Spool {
       protected: sourceURLs + (peer?.sourceURLs ?? []))
   }
 
+  @Published private(set) var exportTask: Task<Void, Never>?
+
   func exportPDF() {
     guard canPrint, !busy, importReview == nil else { return }
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.pdf]
     panel.nameFieldStringValue = "TankPrint.pdf"
     guard panel.runModal() == .OK, let url = panel.url else { return }
+    prepareExport(to: url)
+  }
+
+  func prepareExport(to url: URL, seconds: Double = 300) {
+    guard canPrint, !busy, importReview == nil else { return }
     let export = exportPlan
     busy = true
     note = tr("Exporting PDF…")
-    Task {
-      defer { busy = false }
+    exportTask = Task {
+      defer {
+        exportTask = nil
+        busy = false
+      }
       do {
+        let staged: PDFExport.Staged
         do {
-          try await Task.detached { try export.write(to: url) }.value
+          staged = try await BackgroundRead.run(seconds: seconds) { operation in
+            try export.stage(to: url, operation: operation)
+          }
         } catch PDFExport.Conflict.changed(let name) {
           let alert = NSAlert()
           alert.messageText = tr("Cannot verify the current file “%@”.", name)
@@ -873,9 +979,20 @@ enum Spool {
             note = ""
             return
           }
-          try await Task.detached { try export.write(to: url, useSnapshot: true) }.value
+          staged = try await BackgroundRead.run(seconds: seconds) { operation in
+            try export.stage(to: url, useSnapshot: true, operation: operation)
+          }
         }
+        try Task.checkCancellation()
+        guard export.protected == sourceURLs + (peer?.sourceURLs ?? []) else {
+          throw PDFExport.Conflict.original
+        }
+        // Close the cancellation window before the atomic rename.
+        exportTask = nil
+        try await Task.detached { try staged.commit() }.value
         note = tr("Exported one PDF in reading order")
+      } catch is CancellationError {
+        note = tr("Preparation canceled")
       } catch PDFExport.Conflict.original {
         note = ""
         let alert = NSAlert()

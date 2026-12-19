@@ -9,8 +9,9 @@ if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Tests/Test.swift -o build/check
   build/check
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/DuplexSafety.swift Tests/Reliability.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/BackgroundRead.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/DuplexSafety.swift Tests/Reliability.swift Tests/VirtualQueue.swift Tests/Responsiveness.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
   build/sample -interfaceLanguage zh-Hans
+  python3 Tests/virtual-queue.py ./build/sample
   python3 Tests/fixture.py
   cp Resources/Word.applescript build/Word.applescript
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Core.swift Sources/Word.swift Tests/WordCheck.swift -o build/word-check

@@ -3,7 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main struct TankPrint: App {
-  @StateObject private var workspace = Workspace()
+  #if TANKPRINT_WINDOW_TEST
+    @StateObject private var workspace = WindowHarness.workspace()
+  #else
+    @StateObject private var workspace = Workspace()
+  #endif
   var body: some Scene {
     Window("TankPrint", id: "studio") {
       StudioView(s: workspace.main, workspace: workspace)
@@ -30,6 +34,7 @@ struct StudioView: View {
   let workspace: Workspace
   @Environment(\.openWindow) private var openWindow
   @StateObject private var form = FormState()
+  @StateObject private var optionsReport = QueueReport()
   var nav: [String] {
     [
       tr("Print Documents"), tr("Presets"), tr("Print Jobs"), tr("Printers"), tr("Diagnostics"),
@@ -68,7 +73,16 @@ struct StudioView: View {
         }
       }.disabled(s.busy || s.back != nil)
       Divider()
-      if let task = s.preparation {
+      if s.importing || s.exportTask != nil {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(s.note).lineLimit(2)
+          Spacer()
+          Button(tr("Cancel")) {
+            if let export = s.exportTask { export.cancel() } else { s.cancelImport() }
+          }
+        }.padding(14)
+      } else if let task = s.preparation {
         HStack {
           ProgressView(value: s.progress).frame(maxWidth: 240)
           Text(s.note).monospacedDigit()
@@ -147,6 +161,17 @@ struct StudioView: View {
     }
     .environment(\.locale, Locale(identifier: s.language.code))
     .focusedSceneObject(s)
+    .onChange(of: s.printer?.identity) { _, _ in optionsReport.cancel() }
+    .onChange(of: s.queue) { _, _ in optionsReport.cancel() }
+    .onChange(of: s.language) { _, _ in optionsReport.cancel() }
+    .onDisappear { optionsReport.cancel() }
+    #if TANKPRINT_WINDOW_TEST
+      .onAppear {
+        if !s.independent {
+          WindowHarness.start(workspace, open: { openWindow(id: $0) })
+        }
+      }
+    #endif
     .background(PageKeys(s: s))
     .onOpenURL { url in
       workspace.quick.enqueueExternal([url])
@@ -481,11 +506,12 @@ struct StudioView: View {
       }
       Spacer()
       Button {
-        s.refreshPrinters()
+        if s.refreshing { s.cancelRefresh() } else { s.refreshPrinters() }
       } label: {
-        Image(systemName: "arrow.clockwise")
+        Image(systemName: s.refreshing ? "xmark.circle" : "arrow.clockwise")
       }
-      .buttonStyle(.borderless).disabled(s.refreshing).help(tr("Refresh printers and status"))
+      .buttonStyle(.borderless).help(
+        s.refreshing ? tr("Cancel") : tr("Refresh printers and status"))
     }
   }
   var settings: some View {
@@ -661,14 +687,18 @@ struct StudioView: View {
         Section(tr("Selected Printer")) {
           printerControls
           Text(s.queue)
-          Button(tr("Read Queue and Print Options")) {
-            s.attempt {
-              s.report =
-                try Spool.run("lpstat", ["-p", s.queue]) + "\n"
-                + Spool.run("lpoptions", ["-p", s.queue, "-l"])
+          Button(optionsReport.running ? tr("Cancel") : tr("Read Queue and Print Options")) {
+            if optionsReport.running {
+              optionsReport.cancel()
+              return
             }
-          }.disabled(s.printer == nil)
-          Text(s.report).textSelection(.enabled)
+            let queue = s.queue
+            optionsReport.read { operation in
+              try Spool.run("lpstat", ["-p", queue], operation: operation) + "\n"
+                + Spool.run("lpoptions", ["-p", queue, "-l"], operation: operation)
+            }
+          }.disabled(s.printer == nil && !optionsReport.running)
+          Text(optionsReport.text).textSelection(.enabled)
         }
         if s.tab == 4 {
           InkLab(s: s)
@@ -868,8 +898,8 @@ private struct JobCenter: View {
 
 private struct JobSection: View {
   @ObservedObject var owner: Studio
-  @State private var queueReport = ""
-  @State private var refreshing = false
+  @StateObject private var queueReport = QueueReport()
+  @State private var refreshTask: Task<Void, Never>?
   @Environment(\.openWindow) private var openWindow
   var body: some View {
     Section {
@@ -877,26 +907,38 @@ private struct JobSection: View {
         Button(owner.independent ? tr("Quick Print") : tr("Control Center")) {
           openWindow(id: owner.independent ? "quick" : "studio")
         }
-        Button(tr("Refresh Queue")) {
-          refreshing = true
-          Task {
-            defer { refreshing = false }
+        Button(refreshTask != nil || queueReport.running ? tr("Cancel") : tr("Refresh Queue")) {
+          if refreshTask != nil || queueReport.running {
+            refreshTask?.cancel()
+            queueReport.cancel()
+            return
+          }
+          let queue = owner.queue
+          refreshTask = Task {
+            defer { refreshTask = nil }
             await owner.refreshJobs(manual: true)
-            let queue = owner.queue
-            guard owner.printer != nil else { return }
-            do {
-              let result = try await Task.detached { try Spool.run("lpstat", ["-o", queue]) }.value
-              guard queue == owner.queue else { return }
-              queueReport = result.isEmpty ? tr("No pending jobs") : result
-            } catch {
-              if queue == owner.queue { queueReport = error.localizedDescription }
+            guard !Task.isCancelled, queue == owner.queue, owner.printer != nil else { return }
+            queueReport.read { operation in
+              let result = try Spool.run("lpstat", ["-o", queue], operation: operation)
+              return result.isEmpty ? tr("No pending jobs") : result
             }
           }
-        }.disabled(refreshing)
+        }
       }.buttonStyle(.borderless)
-        .onChange(of: owner.queue) { _, _ in queueReport = "" }
-      if !queueReport.isEmpty {
-        Text(tr("Current queue · %@", owner.queue) + "\n" + queueReport).font(.caption)
+        .onChange(of: owner.queue) { _, _ in
+          refreshTask?.cancel()
+          queueReport.cancel()
+        }
+        .onChange(of: owner.printer?.identity) { _, _ in
+          refreshTask?.cancel()
+          queueReport.cancel()
+        }
+        .onDisappear {
+          refreshTask?.cancel()
+          queueReport.cancel()
+        }
+      if !queueReport.text.isEmpty {
+        Text(tr("Current queue · %@", owner.queue) + "\n" + queueReport.text).font(.caption)
           .textSelection(.enabled)
       }
       if !owner.error.isEmpty {

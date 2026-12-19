@@ -1,13 +1,20 @@
 # TankPrint 持续优化清单
 
-本轮从已发布的 [v0.6.2 · 6aa0b7a](https://github.com/meaqualice/TankPrint/tree/v0.6.2) 继续，完成 P1-1、P1-4、P1-5、P1-6。保留原始编号。下一批先处理大文件和慢队列，再补虚拟队列与窗口级集成验证。
+本轮从已发布的 [v0.6.3 · fab5890](https://github.com/meaqualice/TankPrint/tree/v0.6.3) 继续，完成剩余两项 P1。原始编号保留。下一批从 P2-1 的会话、设备和作业职责拆分开始。
 
 | 优先级 | 待办 | 下一步 |
 | --- | ---: | --- |
 | [P0](#v062-已完成) | 0 | 每次提交运行五组回归 |
-| [P1](#p1-打印结果恢复与操作可靠性) | 2 | P1-7 性能与取消、P1-8 跨模块集成验证 |
+| [P1](#v064-已完成) | 0 | 保留无纸回归和窗口集成检查 |
 | [P2](#p2-架构兼容性与维护) | 5 | 拆分职责，完善兼容性和发布检查 |
 | [外部验收](#需要外部条件的验收) | 2 | 取得试印授权或 Apple 发布凭据后分别执行 |
+
+## v0.6.4 已完成
+
+- [x] **P1-7　大文件与设备查询性能。** [文档会话](Sources/Studio.swift)按文档版本、选页、份数及拼版参数复用预览和打印计划。[后台读取](Sources/BackgroundRead.swift)限制并发，支持取消、超时和丢弃过期结果，覆盖导入、预检、导出准备、队列和诊断查询。导出仅在准备成功后替换目标。无法中断的系统调用可能继续运行。[回归](Tests/Responsiveness.swift)和[性能记录](docs/performance.md)覆盖缓存失效、慢查询、取消与迟到结果。
+- [x] **P1-8　跨模块集成测试。** [本机 IPP 接收器](Tests/virtual-queue.py)核对 [libcups 提交](Tests/VirtualQueue.swift)的自动短边双面、手动正面和背面，逐份匹配 PDF 摘要、页数及作业属性。[原生窗口测试](Tests/WindowHarness.swift)覆盖恢复、打开 PDF 回调、两窗口菜单与 ⌘P、Esc 取消、关闭窗口后查看任务。修复焦点切换时 ⌘P 误用主窗口的问题。等待超时报告用例与状态。两项均接入主分支与发布工作流。
+
+**无纸验收**　`./build.sh test` 输出 63 条 PASS，中英文各校验 389 条文案。`./Tests/window-smoke.sh`、8 组打印准备及 3 组预览基准、Word 和 LibreOffice 转换、Word 占用检测、系统队列读取、GitHub 版本查询及本地通用版 DMG 和 ZIP 验证通过。三组 CUPS Validate-Job 返回成功，直连设备 IPP 结果未知。仅本机回环接收器收到合成 PDF，没有向实体打印机提交作业。
 
 ## v0.6.3 已完成
 
@@ -61,17 +68,12 @@
 
 </details>
 
-## P1 打印结果、恢复与操作可靠性
-
-- [ ] **P1-7　避免大文件与设备查询阻塞界面。** v0.6.3 已将普通文件导入和任务列表队列查询移至后台。[文档会话](Sources/Studio.swift)仍会反复构造完整计划，[设备页](Sources/App.swift)部分命令仍同步等待。补齐文件与设备查询的取消、超时和过期结果丢弃。按文档版本和选页复用计划，测量大 PDF、多张照片和慢队列下的首屏时间、主线程停顿与峰值内存。
-- [ ] **P1-8　补齐跨模块自动化测试。** [双面回归](Tests/DuplexSafety.swift)和[提交复核](Tests/Reliability.swift)已覆盖可控时序、能力变化和模拟发送。下一步增加隔离虚拟打印队列及真实窗口 UI 测试，核对最终收到的参数、焦点与菜单路由、打开文件、⌘P、取消、关闭窗口后管理和恢复。超时输出用例名及状态。默认测试不得向物理队列提交任务。
-
 ## P2 架构、兼容性与维护
 
 - [ ] **P2-1　拆分会话、设备和作业职责**。[Studio.swift](Sources/Studio.swift) 同时管理导入、预设、队列探测、确认、渲染、提交与恢复。先提取可注入的队列服务和作业状态机，再分离文档会话与共享配置，减少两个窗口通过 `peer` 相互写属性。以两窗口独立选页、共享校准和作业互斥测试作为迁移条件。
 - [ ] **P2-2　收紧并发边界和取消语义**。Swift 6.4.4 在 Swift 5 语言模式加 `-strict-concurrency=complete` 类型检查时输出 14 条警告，集中在 [Source 缩略图](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/WorkspaceViews.swift#L168)、[WordConverter](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/Word.swift#L20) 和 [PrintFiles](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/Studio.swift#L690)。警告数包含重复位置，未证明发生了 14 个竞态。明确 PDFKit 对象和临时文件的所有权，验证快速翻页、双窗口并发导出、取消预检以及关闭窗口时的清理，将严格检查加入 CI。
-- [ ] **P2-3　加强 DOCX 版面回归**。[双引擎测试](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Tests/WordCheck.swift#L36) 主要比较页数和文本标记，字体、删除修订和批注正文部分只记录结果。补充跨页表格、不同字体环境、公式、批注与修订的可见区域对照，记录引擎版本。核对转换中原稿变更、Word 弹窗超时和临时副本清理，避免将文本可提取当作视觉一致。
-- [ ] **P2-4　统一诊断记录和预设的隐私提示**。[诊断导出](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/App.swift#L635) 和[实验报告](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/PrintingTools.swift#L267) 包含打印机名称或队列标识，限定队列的预设也可带出这些信息。提供可预览的脱敏诊断副本，保留原有可恢复的预设备份，并提示两者的区别。切换队列后清空或明确标记旧实验结果，测试分享副本不含私人路径和设备地址。
+- [ ] **P2-3　加强 DOCX 版面回归**。[双引擎测试](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Tests/WordCheck.swift#L36) 主要比较页数和文本标记，字体、删除修订和批注正文部分只记录结果。v0.6.4 样稿在两个引擎均为两页，批注正文标记 NOTE77 仅由 Word 导出的 PDF 提取到。补充跨页表格、不同字体环境、公式、批注与修订的可见区域对照，记录引擎版本。核对转换中原稿变更、Word 弹窗超时和临时副本清理，避免将文本可提取当作视觉一致。
+- [ ] **P2-4　统一诊断记录和预设的隐私提示**。[诊断导出](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/App.swift#L635) 和[实验报告](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/PrintingTools.swift#L267) 包含打印机名称或队列标识，限定队列的预设也可带出这些信息。提供可预览的脱敏诊断副本，保留原有可恢复的预设备份，并提示两者的区别。切换队列后清空或明确标记旧实验结果，测试分享副本不含私人路径和设备地址。v0.6.4 已在提交参数变化时清空旧实验结果。
 - [ ] **P2-5　让发布检查可重复执行**。[发布工作流](.github/workflows/release.yml) 只在推标签后执行完整打包验证。给打包脚本及工作流变更加无发布权限的预检，覆盖版本不符、附件缺失和校验失败。为[更新检查](Tests/UpdateCheck.swift) 补充断网、超时、重复点击、失败后重试和中英文界面状态测试。
 
 ## 需要外部条件的验收
@@ -81,7 +83,7 @@
 
 ## 验收约定
 
-- 基础回归运行 `./build.sh test`，无需实体打印机。引擎与设备检查见 [开发与测试](README.md#开发与测试)。
+- 基础回归运行 `./build.sh test`，允许本机回环连接。图形会话运行 `./Tests/window-smoke.sh`，均无需实体打印机。引擎与设备检查见 [开发与测试](README.md#开发与测试)。
 - 新增界面文案同步简体中文和英文。涉及选页、拼版或双面的改动同时核对原稿页、输出面和用纸数。
 - 设备实测单独记录机型、队列、驱动、纸张和参数。模拟测试不能证明实际走纸、耗墨或物理输出分辨率。
 

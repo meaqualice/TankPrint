@@ -5,12 +5,17 @@ import SwiftUI
   let main: Studio
   let quick: Studio
 
-  init(recovery: RecoveryStore = .live) {
-    main = Studio(recovery: recovery)
-    quick = Studio(
+  convenience init(recovery: RecoveryStore = .live) {
+    let main = Studio(recovery: recovery)
+    let quick = Studio(
       recovery: RecoveryStore(
         folder: recovery.folder.deletingLastPathComponent()
           .appendingPathComponent("PendingQuick")))
+    self.init(main: main, quick: quick)
+  }
+  init(main: Studio, quick: Studio) {
+    self.main = main
+    self.quick = quick
     quick.independent = true
     quick.quick = true
     main.peer = quick

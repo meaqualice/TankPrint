@@ -5,10 +5,21 @@ struct StudioCommands: Commands {
   let workspace: Workspace
   @FocusedObject private var active: Studio?
   @Environment(\.openWindow) private var openWindow
+  // Re-resolve at invocation. During activation and menu tracking SwiftUI can
+  // briefly lack a focused scene, or still reference the previous document.
+  private var owner: Studio? {
+    if let window = NSApp?.keyWindow ?? NSApp?.orderedWindows.first {
+      if window === workspace.quick.sceneWindow { return workspace.quick }
+      if window === workspace.main.sceneWindow { return workspace.main }
+      if window.attachedSheet != nil || window.sheetParent != nil { return nil }
+    }
+    return active
+  }
   var body: some Commands {
-    let s = active ?? workspace.main
+    let s = owner ?? workspace.main
     CommandGroup(replacing: .newItem) {
-      Button(tr("Open Files…")) { s.open() }.keyboardShortcut("o").disabled(!s.idle)
+      Button(tr("Open Files…")) { (owner ?? workspace.main).open() }.keyboardShortcut("o").disabled(
+        !s.idle)
       Button(tr("Quick Print")) {
         workspace.openQuick()
         openWindow(id: "quick")
@@ -16,7 +27,7 @@ struct StudioCommands: Commands {
       .disabled(s.busy)
     }
     CommandGroup(replacing: .saveItem) {
-      Button(tr("Export PDF…")) { s.exportPDF() }.keyboardShortcut("s")
+      Button(tr("Export PDF…")) { owner?.exportPDF() }.keyboardShortcut("s")
         .disabled(!s.idle || !s.canPrint)
     }
     CommandGroup(after: .appInfo) {
@@ -35,15 +46,20 @@ struct StudioCommands: Commands {
       }.keyboardShortcut(",").disabled(!workspace.main.idle)
     }
     CommandGroup(replacing: .printItem) {
-      Button(tr("Print…")) { s.confirm = true }.keyboardShortcut("p")
+      Button(tr("Print…")) {
+        guard let target = owner, target.idle, !target.docs.isEmpty, !target.readingCapabilities
+        else { return }
+        target.confirm = true
+      }.keyboardShortcut("p")
         .disabled(!s.idle || s.docs.isEmpty || s.readingCapabilities)
     }
     CommandMenu(tr("Preview")) {
-      Button(tr("Zoom in")) { s.magnify(0.25) }.keyboardShortcut("+")
-      Button(tr("Zoom out")) { s.magnify(-0.25) }.keyboardShortcut("-")
-      Button(tr("Fit to window")) { s.magnify(0) }.keyboardShortcut("0")
+      Button(tr("Zoom in")) { owner?.magnify(0.25) }.keyboardShortcut("+")
+      Button(tr("Zoom out")) { owner?.magnify(-0.25) }.keyboardShortcut("-")
+      Button(tr("Fit to window")) { owner?.magnify(0) }.keyboardShortcut("0")
       Divider()
       Button(tr("Refresh printers and status")) {
+        guard let s = owner else { return }
         s.refreshPrinters()
         Task { await s.refreshJobs(manual: true) }
       }.keyboardShortcut("r").disabled(!s.idle || s.refreshing)
@@ -56,9 +72,15 @@ struct PageKeys: NSViewRepresentable {
   let s: Studio
   class MonitorView: NSView {
     var token: Any?
+    weak var session: Studio?
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if let window { session?.sceneWindow = window }
+    }
   }
   func makeNSView(context: Context) -> MonitorView {
     let v = MonitorView()
+    v.session = s
     v.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak v, weak s] e in
       guard let window = v?.window, window.isKeyWindow, e.window === window,
         window.attachedSheet == nil,

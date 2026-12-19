@@ -18,6 +18,8 @@ jobs:
           test -s "docs/releases/$GITHUB_REF_NAME.md"
       - name: Run offline regression tests
         run: ./build.sh test
+      - name: Exercise native windows and keyboard shortcuts with simulated queues
+        run: ./Tests/window-smoke.sh
       - name: Build and verify universal ZIP and DMG
         run: ./Tools/package.sh "$GITHUB_REF_NAME"
       - name: Upload verified assets to a draft release

@@ -67,7 +67,12 @@ struct PrintReview: View {
         checked = nil
         let snapshot = s.reviewSnapshot()
         if original == nil { original = snapshot.inputs }
-        var result = await Task.detached(priority: .userInitiated) { snapshot.check() }.value
+        var result: Preflight
+        do {
+          result = try await BackgroundRead.run(seconds: 90) { _ in snapshot.check() }
+        } catch is CancellationError { return } catch {
+          result = Preflight(failure: error.localizedDescription)
+        }
         guard !Task.isCancelled, snapshot.inputs == s.reviewInputs else { return }
         if let original { result.warnings += snapshot.inputs.changes(from: original) }
         checked = snapshot
@@ -208,8 +213,7 @@ struct CalibrationView: View {
 
 struct InkLab: View {
   @ObservedObject var s: Studio
-  @State private var result = ""
-  @State private var checking = false
+  @StateObject private var experiment = QueueReport()
   var body: some View {
     Section(tr("Ink and resolution")) {
       Text(tr("Independent IPP checks without document data")).foregroundStyle(.secondary)
@@ -217,29 +221,28 @@ struct InkLab: View {
         Button(tr("Export grayscale chart…")) { s.attempt { try exportChart(false) } }
         Button(tr("Preview test chart")) { s.loadChart() }
       }
-      Button(tr("Check monochrome and 1200 dpi")) {
+      Button(experiment.running ? tr("Cancel") : tr("Check monochrome and 1200 dpi")) {
+        if experiment.running {
+          experiment.cancel()
+          return
+        }
         guard let printer = s.printer else { return }
         let request = s.submission
-        checking = true
-        result = ""
-        Task {
-          defer { checking = false }
-          let value = await Task.detached { InkExperiment.run(printer, request) }.value
-          if request.queue == s.queue { result = value }
-        }
-      }.disabled(s.printer == nil || checking || s.readingCapabilities)
-      if checking { ProgressView().controlSize(.small) }
-      if !result.isEmpty {
-        Text(result).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        experiment.read(seconds: 35) { _ in InkExperiment.run(printer, request) }
+      }.disabled(!experiment.running && (s.printer == nil || s.readingCapabilities))
+      if experiment.running { ProgressView().controlSize(.small) }
+      if !experiment.text.isEmpty {
+        Text(experiment.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
         Button(tr("Export experiment…")) {
           let panel = NSSavePanel()
           panel.nameFieldStringValue = "TankPrint-IPP.txt"
           if panel.runModal() == .OK, let url = panel.url {
-            s.attempt { try result.write(to: url, atomically: true, encoding: .utf8) }
+            s.attempt { try experiment.text.write(to: url, atomically: true, encoding: .utf8) }
           }
         }
       }
-    }.onChange(of: s.queue) { _, _ in result = "" }
+    }.onChange(of: s.submission) { _, _ in experiment.cancel() }
+      .onDisappear { experiment.cancel() }
   }
 }
 

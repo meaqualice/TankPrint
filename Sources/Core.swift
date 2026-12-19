@@ -363,7 +363,7 @@ enum Renderer {
   // Print and export write directly to a file. Only previews need a Data buffer.
   static func write(
     _ docs: [Source], _ faces: [Face], _ o: Options, to url: URL,
-    progress: (Int) -> Void = { _ in }
+    progress: (Int) throws -> Void = { _ in }
   ) throws {
     try checkSpace(url)
     guard let sink = CGDataConsumer(url: url as CFURL) else {
@@ -372,7 +372,7 @@ enum Renderer {
     try render(
       docs, faces, o, preview: false, sink: sink,
       progress: { done in
-        progress(done)
+        try progress(done)
         try checkSpace(url)
       })
     guard let check = CGPDFDocument(url as CFURL), check.numberOfPages == faces.count else {
@@ -548,9 +548,38 @@ struct PDFExport {
   let options: Options
   let protected: [URL]
 
-  func write(to destination: URL, useSnapshot: Bool = false) throws {
-    func check() throws {
+  // A timed-out worker may finish rendering, but only the waiting caller can
+  // commit the staged file. Dropping it cleans up without touching the target.
+  final class Staged {
+    let destination: URL
+    let temporary: URL
+    init(_ destination: URL) {
+      self.destination = destination
+      temporary = destination.deletingLastPathComponent().appendingPathComponent(
+        "." + UUID().uuidString + ".pdf")
+    }
+    deinit { try? FileManager.default.removeItem(at: temporary) }
+    func commit() throws {
       try Task.checkCancellation()
+      guard rename(temporary.path, destination.path) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    }
+  }
+
+  func write(to destination: URL, useSnapshot: Bool = false) throws {
+    try stage(to: destination, useSnapshot: useSnapshot).commit()
+  }
+
+  func stage(to destination: URL, useSnapshot: Bool = false, operation: BlockOperation? = nil)
+    throws -> Staged
+  {
+    func checkCancellation() throws {
+      try Task.checkCancellation()
+      if operation?.isCancelled == true { throw CancellationError() }
+    }
+    func check() throws {
+      try checkCancellation()
       let target = destination.standardizedFileURL.resolvingSymlinksInPath()
       let fm = FileManager.default
       func fileID(_ url: URL) -> [UInt64]? {
@@ -566,6 +595,7 @@ struct PDFExport {
         guard source != target, id == nil || fileID(source) != id else { throw Conflict.original }
       }
       for index in Set(faces.map(\.doc)) {
+        try checkCancellation()
         let source = docs[index]
         if source.word != nil {
           try source.verifyOriginal()
@@ -575,13 +605,9 @@ struct PDFExport {
       }
     }
     try check()
-    let temporary = destination.deletingLastPathComponent().appendingPathComponent(
-      "." + UUID().uuidString + ".pdf")
-    defer { try? FileManager.default.removeItem(at: temporary) }
-    try Renderer.write(docs, faces, options, to: temporary)
+    let staged = Staged(destination)
+    try Renderer.write(docs, faces, options, to: staged.temporary) { _ in try checkCancellation() }
     try check()
-    guard rename(temporary.path, destination.path) == 0 else {
-      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-    }
+    return staged
   }
 }

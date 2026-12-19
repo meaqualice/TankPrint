@@ -2,6 +2,10 @@ import PDFKit
 
 @main struct SampleCheck {
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--virtual-queue") {
+      try await checkVirtualQueue()
+      return
+    }
     if CommandLine.arguments.contains("--validate-ink") {
       let list = PrinterService.list()
       guard
@@ -149,6 +153,7 @@ import PDFKit
     try await checkWorkflow()
     try await checkDuplexSafety()
     try await checkReliability()
+    try await checkResponsiveness()
     try await checkAutomaticDuplex()
     try await checkTools()
     try await checkWorkspace()

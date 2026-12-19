@@ -386,3 +386,4 @@
 "Import Successful Files Only" = "Import Successful Files Only";
 "Remove Local Copy" = "Remove Local Copy";
 "This removes local retry and recovery files only. It does not cancel the system job." = "This removes local retry and recovery files only. It does not cancel the system job.";
+"The operation timed out. Try again." = "The operation timed out. Try again.";

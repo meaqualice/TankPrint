@@ -35,12 +35,14 @@ private final class FakeQueue {
   }
 }
 
-@MainActor func idle(_ studio: Studio) async throws {
+@MainActor func idle(_ studio: Studio, test: String = #function, line: Int = #line) async throws {
   for _ in 0..<1000 {
     if !studio.busy { return }
     try await Task.sleep(for: .milliseconds(10))
   }
-  fatalError("Studio did not finish")
+  throw Problem(
+    "\(test):\(line) timeout: importing=\(studio.importing) preparing=\(studio.preparation != nil) note=\(studio.note) error=\(studio.error)"
+  )
 }
 
 @MainActor func checkWorkflow() async throws {

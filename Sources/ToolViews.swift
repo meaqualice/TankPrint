@@ -13,6 +13,8 @@ struct PrintReview: View {
       Text(
         [
           s.o.selectedPaper.label, Options.colors[s.o.color], Options.duplex[s.o.duplex],
+          s.o.booklet
+            ? tr("Booklet") : (s.o.layout.mode == .repeatPage ? tr("Repeat page") : tr("Grid")),
           tr("%@ per side", s.o.up),
         ].joined(separator: " · "))
       Divider()

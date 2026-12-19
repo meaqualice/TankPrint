@@ -146,5 +146,6 @@ import PDFKit
     try await checkWorkflow()
     try await checkAutomaticDuplex()
     try await checkTools()
+    try await checkWorkspace()
   }
 }

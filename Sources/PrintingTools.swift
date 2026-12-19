@@ -3,20 +3,22 @@ import PDFKit
 struct PreviewRequest: Hashable {
   struct Key: Hashable {
     let document: UUID
-    let pages: [Int]
+    let cells: [Int?]
+    var pages: [Int] { cells.compactMap { $0 } }
+    let layout: Layout
     let geometry: [CGFloat]
     let color, up, fit: Int
   }
   let key: Key
   let source: Source
   let options: Options
-  init(_ source: Source, _ pages: [Int], _ options: Options) {
+  init(_ source: Source, _ pages: [Int?], _ options: Options) {
     self.source = source
     self.options = options
     let a = options.area
     let s = options.size
     key = Key(
-      document: source.id, pages: pages,
+      document: source.id, cells: pages, layout: options.layout,
       geometry: [s.width, s.height, a.minX, a.minY, a.width, a.height],
       color: options.color, up: options.up, fit: options.fit)
   }
@@ -44,7 +46,7 @@ actor PreviewCache {
       return hit
     }
     let output = try Renderer.pdf(
-      [request.source], [Face(0, key.pages)], request.options, preview: true)
+      [request.source], [Face(0, cells: key.cells)], request.options, preview: true)
     renders += 1
     guard output.count <= budget else { return output }
     while order.count >= limit || bytes + output.count > budget {
@@ -87,6 +89,7 @@ struct Preflight {
     adjustment: String, rangeError: String?
   ) {
     let options = job.options
+    if !options.fitsGrid { errors.append(tr("Reduce spacing or margins to fit this paper.")) }
     if let rangeError {
       errors.append(rangeError)
     } else if plan.faces.isEmpty {

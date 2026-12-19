@@ -3,38 +3,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main struct TankPrint: App {
-  @StateObject private var s = Studio()
+  @StateObject private var workspace = Workspace()
   var body: some Scene {
     Window("TankPrint", id: "studio") {
-      StudioView(s: s)
-        .environment(\.locale, Locale(identifier: s.language.code))
-        .onOpenURL { url in s.load([url], external: true) }
-        .frame(
-          minWidth: s.language.code == "en" ? (s.quick ? 775 : 950) : (s.quick ? 705 : 900),
-          minHeight: 620)
-    }.defaultSize(width: 1060, height: 735)
-      .commands {
-        CommandGroup(replacing: .newItem) {
-          Button(tr("Open Files…")) { s.open() }.keyboardShortcut("o").disabled(
-            s.busy || s.back != nil)
-        }
-        CommandGroup(replacing: .printItem) {
-          Button(tr("Print…")) { s.confirm = true }.keyboardShortcut("p").disabled(
-            s.docs.isEmpty || s.busy || s.readingCapabilities || s.confirm || s.showCalibration
-              || s.back != nil)
-        }
-      }
+      StudioView(s: workspace.main, workspace: workspace)
+        .frame(minWidth: 950, minHeight: 620)
+    }.defaultSize(width: 1100, height: 735)
+      .commands { StudioCommands(workspace: workspace) }
+    Window(tr("Quick Print"), id: "quick") {
+      StudioView(s: workspace.quick, workspace: workspace)
+        .frame(minWidth: 800, minHeight: 620)
+    }.defaultSize(width: 920, height: 735)
   }
 }
 
 final class FormState: ObservableObject {
-  @Published var name = ""
   @Published var retry: TrackedJob?
   @Published var stopping = false
   @Published var verifyFronts = false
 }
 struct StudioView: View {
   @ObservedObject var s: Studio
+  let workspace: Workspace
+  @Environment(\.openWindow) private var openWindow
   @StateObject private var form = FormState()
   var nav: [String] {
     [
@@ -61,6 +52,10 @@ struct StudioView: View {
           Divider()
         }
         if s.tab == 0 || s.quick {
+          if s.thumbnails && !s.docs.isEmpty {
+            PageNavigator(s: s).frame(width: 124)
+            Divider()
+          }
           preview
           Divider()
           settings.frame(
@@ -116,7 +111,7 @@ struct StudioView: View {
             Spacer()
             if s.tab == 0 || s.quick {
               Text(s.summary).monospacedDigit()
-              if s.quick {
+              if s.quick && (!s.independent || s.hasDraft) {
                 Button(s.hasDraft ? tr("Return to Queue") : tr("Cancel")) { s.leaveQuick() }
               }
               Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
@@ -127,6 +122,22 @@ struct StudioView: View {
         }.disabled(s.busy).padding(14)
       }
     }
+    .environment(\.locale, Locale(identifier: s.language.code))
+    .focusedSceneObject(s)
+    .background(PageKeys(s: s))
+    .onOpenURL { url in
+      workspace.quick.enqueueExternal([url])
+      openWindow(id: "quick")
+    }
+    .onChange(of: s.idle, initial: true) { _, ready in
+      if ready { s.processImports() }
+    }
+    .onAppear {
+      if !s.independent && (workspace.quick.back != nil || workspace.quick.damagedRecovery) {
+        openWindow(id: "quick")
+      }
+    }
+    .sheet(isPresented: $s.showLargePreview) { LargePreview(s: s) }
     .task {
       while !Task.isCancelled {
         await s.refreshJobs()
@@ -148,21 +159,29 @@ struct StudioView: View {
         } label: {
           Label(tr("Open"), systemImage: "folder")
         }.disabled(s.busy || s.back != nil)
-        if !s.quick {
+        Button {
+          s.showFiles = true
+        } label: {
+          Label(tr("Files (%@)", s.docs.count), systemImage: "list.number")
+        }.disabled(!s.idle)
+        if s.tab == 0 || s.quick {
+          Toggle(isOn: $s.thumbnails) {
+            Label(tr("Thumbnails"), systemImage: "sidebar.left")
+          }.disabled(s.docs.isEmpty)
           Button {
-            s.showFiles = true
+            s.showLargePreview = true
           } label: {
-            Label(tr("Files (%@)", s.docs.count), systemImage: "list.number")
-          }.disabled(s.busy || s.back != nil)
+            Label(tr("Preview"), systemImage: "eye")
+          }.disabled(!s.canPrint || !s.idle)
         }
-        Button(
-          s.quick ? (s.hasDraft ? tr("Return to Queue") : tr("Control Center")) : tr("Quick Print")
-        ) {
-          if s.quick {
+        Button(s.quick ? tr("Control Center") : tr("Quick Print")) {
+          if s.independent {
+            openWindow(id: "studio")
+          } else if s.quick {
             s.leaveQuick()
           } else {
-            s.tab = 0
-            s.quick = true
+            workspace.openQuick()
+            openWindow(id: "quick")
           }
         }.disabled(s.busy || s.back != nil)
       }
@@ -175,17 +194,8 @@ struct StudioView: View {
     } message: {
       Text(s.error)
     }
-    .alert(tr("Save as New Preset"), isPresented: $s.savePreset) {
-      TextField(tr("Preset name"), text: $form.name)
-      Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Save")) {
-        let n = form.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if n.isEmpty || s.presets.contains(where: { $0.name == n || $0.displayName == n }) {
-          s.error = tr("Enter a unique preset name.")
-          return
-        }
-        s.presets.append(Preset(name: n, settings: s.o))
-      }
+    .sheet(isPresented: $s.savePreset) {
+      PresetEditor(s: s, item: Preset(name: "", settings: s.o), original: nil)
     }
     .alert(
       tr("Retry this pass?"),
@@ -250,17 +260,17 @@ struct StudioView: View {
           }.disabled(s.index + 1 >= s.faces.count)
           Divider().frame(height: 16)
           Button {
-            s.zoom = max(0.5, s.zoom - 0.25)
+            s.magnify(-0.25)
           } label: {
             Image(systemName: "minus.magnifyingglass")
           }
           Button {
-            s.zoom = 1
+            s.magnify(0)
           } label: {
             Text("\(Int(s.zoom*100))%")
           }
           Button {
-            s.zoom = min(3, s.zoom + 0.25)
+            s.magnify(0.25)
           } label: {
             Image(systemName: "plus.magnifyingglass")
           }
@@ -268,10 +278,12 @@ struct StudioView: View {
             s.o.landscape.toggle()
           } label: {
             Image(systemName: "rotate.right")
-          }
+          }.disabled(s.o.booklet)
         }.buttonStyle(.borderless)
         Text(
-          tr("Source: %@ · %@ per side", PageRanges.label(f.pages), s.o.up)
+          tr(
+            "Source: %@ · %@ per side", f.pages.isEmpty ? tr("Blank") : PageRanges.label(f.pages),
+            s.o.up)
             + (s.o.duplex == 0 || s.only
               ? "" : (!s.isBack ? tr(" · Front") : tr(" · Back")))
         ).foregroundStyle(.secondary)
@@ -424,18 +436,18 @@ struct StudioView: View {
           selection: Binding(
             get: { s.selection },
             set: { n in
-              if let p = s.presets.first(where: { $0.name == n }) {
-                s.applySettings(p.settings)
+              if let p = s.visiblePresets.first(where: { $0.name == n }) {
+                s.usePreset(p)
               }
             })
         ) {
           if s.selection == "" { Text(tr("Custom")).tag("") }
-          ForEach(s.presets) { p in Text(p.displayName).tag(p.name) }
+          ForEach(s.visiblePresets) { p in Label(p.displayName, systemImage: p.symbol).tag(p.name) }
         }
         Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...s.capabilities.maxCopies)
         Picker(tr("Pages"), selection: $s.pageMode) {
           Text(tr("All files")).tag(PageMode.all)
-          Text(tr("Single page")).tag(PageMode.single)
+          if !s.o.booklet { Text(tr("Single page")).tag(PageMode.single) }
           Text(tr("Page range")).tag(PageMode.ranges)
         }
         if s.pageMode == .ranges {
@@ -457,9 +469,12 @@ struct StudioView: View {
         Picker(tr("Orientation"), selection: $s.o.landscape) {
           Text(tr("Portrait")).tag(false)
           Text(tr("Landscape")).tag(true)
-        }
-        pick(tr("Sides"), \.duplex, Options.duplex, choices: s.capabilities.duplexChoices)
-          .disabled(s.readingCapabilities)
+        }.disabled(s.o.booklet)
+        pick(
+          tr("Sides"), \.duplex, Options.duplex,
+          choices: s.capabilities.duplexChoices.filter { !s.o.booklet || [2, 4].contains($0) }
+        )
+        .disabled(s.readingCapabilities)
         if s.o.automatic {
           Text(
             tr(
@@ -471,9 +486,7 @@ struct StudioView: View {
       }
       Section {
         DisclosureGroup(tr("Advanced"), isExpanded: $s.advanced) {
-          Picker(tr("Pages per side"), selection: $s.o.up) {
-            ForEach(Options.per, id: \.self) { n in Text(tr("Pages per side count", n)).tag(n) }
-          }
+          LayoutControls(s: s)
           if s.o.up == 1 {
             pick(tr("Scaling"), \.fit, [tr("Fit to page"), tr("Actual size"), tr("Fill page")])
           } else {
@@ -502,12 +515,12 @@ struct StudioView: View {
       }
       HStack {
         Button(tr("Save Preset…")) {
-          form.name = ""
           s.savePreset = true
         }
         Spacer()
         Button(tr("Restore Defaults")) {
-          s.applySettings(s.presets.first { $0.name == s.defaultName }?.settings ?? Options())
+          s.applySettings(
+            s.visiblePresets.first { $0.name == s.defaultName }?.settings ?? Options())
         }
       }
     }.formStyle(.grouped)
@@ -577,38 +590,7 @@ struct StudioView: View {
   @ViewBuilder var other: some View {
     switch s.tab {
     case 1:
-      List {
-        ForEach(s.presets) { p in
-          HStack {
-            VStack(alignment: .leading) {
-              Text(p.displayName).font(.headline)
-              Text(
-                tr(
-                  "%@ · %@ · %@ per side", Options.colors[p.settings.color],
-                  Options.quality[p.settings.quality], p.settings.up)
-              ).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button {
-              s.defaultName = p.name
-            } label: {
-              Image(systemName: s.defaultName == p.name ? "star.fill" : "star")
-            }.help(tr("Set as default"))
-            if !Preset.standard.contains(where: { $0.name == p.name }) {
-              Button {
-                s.presets.removeAll { $0.name == p.name }
-                if s.defaultName == p.name { s.defaultName = "日常文档" }
-              } label: {
-                Image(systemName: "trash")
-              }
-            }
-            Button(tr("Apply")) {
-              s.applySettings(p.settings)
-              s.tab = 0
-            }
-          }.padding(6)
-        }
-      }
+      PresetManager(s: s)
     case 2:
       List {
         Text(tr("Current queue · %@", s.printerTitle))
@@ -733,13 +715,7 @@ struct StudioView: View {
             p.allowedContentTypes = [.json]
             if p.runModal() == .OK, let u = p.url {
               s.attempt {
-                let ps = try JSONDecoder().decode([Preset].self, from: Data(contentsOf: u))
-                guard ps.allSatisfy({ $0.settings.valid && !$0.name.isEmpty }) else {
-                  throw Problem(tr("Invalid preset settings."))
-                }
-                for v in ps where !s.presets.contains(where: { $0.name == v.name }) {
-                  s.presets.append(v)
-                }
+                try s.importPresets(Data(contentsOf: u))
               }
             }
           }
@@ -759,7 +735,9 @@ struct SheetPreview: View {
   var body: some View {
     GeometryReader { g in
       let scale =
-        min((g.size.width - 20) / options.size.width, (g.size.height - 20) / options.size.height)
+        max(
+          0.01,
+          min((g.size.width - 20) / options.size.width, (g.size.height - 20) / options.size.height))
         * zoom
       let size = CGSize(width: options.size.width * scale, height: options.size.height * scale)
       ScrollView([.horizontal, .vertical]) {

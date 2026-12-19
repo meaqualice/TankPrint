@@ -20,7 +20,8 @@ import PDFKit
         let p = Plan(counts: [33], options: o)
         precondition(p.faces.flatMap { $0.pages } == Array(0..<33))
         precondition(p.fronts.count == (33 + 2 * n - 1) / (2 * n))
-        precondition(p.backs.count == p.fronts.count && p.backs[0].pages.isEmpty)
+        precondition(
+          p.backs.count == p.fronts.count && p.backs[0].pages.isEmpty == (p.faces.count % 2 == 1))
         precondition(p.backs.allSatisfy { $0.rotate })
         let pdf = try Renderer.pdf([src], p.faces, o)
         let cg = CGPDFDocument(CGDataProvider(data: pdf as CFData)!)!

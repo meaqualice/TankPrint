@@ -24,9 +24,16 @@ enum Spool {
 }
 
 @MainActor final class Studio: ObservableObject {
+  weak var peer: Studio?
+  var independent = false
+  var pendingImports = [[URL]]()
+  @Published var thumbnails = false
+  @Published var showLargePreview = false
+  var selectionAnchor: Int?
   @Published var language = AppLanguage.current {
     didSet {
       UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.key)
+      if let peer, peer.language != language { peer.language = language }
       note = ""
       report = ""
     }
@@ -123,12 +130,20 @@ enum Spool {
   @Published var engine =
     DocumentEngine(rawValue: UserDefaults.standard.string(forKey: "docxEngine") ?? "") ?? .word
   {
-    didSet { UserDefaults.standard.set(engine.rawValue, forKey: "docxEngine") }
+    didSet {
+      UserDefaults.standard.set(engine.rawValue, forKey: "docxEngine")
+      if let peer, peer.engine != engine { peer.engine = engine }
+    }
   }
   @Published var docs = [Source]()
   @Published var o = Options() {
     didSet {
-      guard !only, oldValue.up != o.up else { return }
+      if only && o.booklet {
+        let n = index
+        pageMode = .ranges
+        rangeText = String(n + 1)
+      }
+      guard !only, oldValue.up != o.up || oldValue.layout.mode != o.layout.mode else { return }
       let previous = Plan(counts: counts, options: oldValue, selection: chosen).faces
       guard previous.indices.contains(index), let anchor = previous[index].pages.first else {
         index = 0
@@ -142,8 +157,18 @@ enum Spool {
   @Published var tab = 0
   @Published var quick = false
   @Published var advanced = false
-  @Published var pageMode: PageMode = .all { didSet { index = 0 } }
-  @Published var rangeText = "" { didSet { index = 0 } }
+  @Published var pageMode: PageMode = .all {
+    didSet {
+      index = 0
+      selectionAnchor = nil
+    }
+  }
+  @Published var rangeText = "" {
+    didSet {
+      index = 0
+      selectionAnchor = nil
+    }
+  }
   var only: Bool { pageMode == .single }
   var total: Int { counts.reduce(0, +) }
   var rangeError: String? {
@@ -157,7 +182,7 @@ enum Spool {
     guard pageMode == .ranges else { return nil }
     return (try? PageRanges.parse(rangeText, total: total)) ?? IndexSet()
   }
-  var canPrint: Bool { !docs.isEmpty && rangeError == nil && focus != nil }
+  var canPrint: Bool { o.valid && o.fitsGrid && !docs.isEmpty && rangeError == nil && focus != nil }
   var isBack: Bool {
     let list = faces
     guard list.indices.contains(index) else { return false }
@@ -205,10 +230,16 @@ enum Spool {
     }
   }
   @Published var presets = Preset.standard {
-    didSet { UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "presets") }
+    didSet {
+      UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "presets")
+      if let peer, peer.presets != presets { peer.presets = presets }
+    }
   }
   @Published var defaultName = "日常文档" {
-    didSet { UserDefaults.standard.set(defaultName, forKey: "defaultName") }
+    didSet {
+      UserDefaults.standard.set(defaultName, forKey: "defaultName")
+      if let peer, peer.defaultName != defaultName { peer.defaultName = defaultName }
+    }
   }
   let previewCache = PreviewCache()
   func previewRequests() -> [PreviewRequest] {
@@ -216,7 +247,9 @@ enum Spool {
     return [index, index - 1, index + 1].compactMap { i in
       guard list.indices.contains(i) else { return nil }
       let f = list[i]
-      return PreviewRequest(docs[f.doc], f.pages, o)
+      let cells =
+        only && o.layout.mode == .repeatPage ? Array(repeating: f.cells[0], count: o.up) : f.cells
+      return PreviewRequest(docs[f.doc], cells, o)
     }
   }
   private let legacyReverse: Bool
@@ -228,6 +261,7 @@ enum Spool {
   func saveCalibration(_ profile: FeedProfile, for id: String) {
     guard !id.isEmpty else { return }
     calibrations[id] = profile
+    peer?.calibrations[id] = profile
     UserDefaults.standard.set(try? JSONEncoder().encode(calibrations), forKey: "feedProfiles")
   }
   func startTrial() {
@@ -251,6 +285,7 @@ enum Spool {
     attempt {
       let sample = try TestCharts.make(calibration: false)
       accept([sample], external: true)
+      o.layout = Layout()
       o.duplex = 0
       o.up = 1
       o.landscape = false
@@ -300,13 +335,16 @@ enum Spool {
     {
       calibrations = saved
     }
-    o = presets.first { $0.name == defaultName }?.settings ?? Options()
+    o = visiblePresets.first { $0.name == defaultName }?.settings ?? Options()
     restoreBack()
   }
   var counts: [Int] { docs.map { $0.document.pageCount } }
   var faces: [Face] {
     var layout = o
-    if only { layout.up = 1 }
+    if only {
+      layout.layout.mode = .grid
+      layout.up = 1
+    }
     return Plan(counts: counts, options: layout, selection: chosen).faces
   }
   var focus: Face? {
@@ -320,7 +358,12 @@ enum Spool {
       rotateBack: calibration?.rotate ?? false,
       selection: chosen)
   }
-  var selection: String { presets.first { capabilities.adjusted($0.settings) == o }?.name ?? "" }
+  var selection: String {
+    if let recent = recentPresets.first(where: { capabilities.adjusted($0.settings) == o }) {
+      return recent.name
+    }
+    return visiblePresets.first { capabilities.adjusted($0.settings) == o }?.name ?? ""
+  }
   var summary: String {
     if let chosen {
       return tr(
@@ -332,9 +375,30 @@ enum Spool {
   func attempt(_ block: () throws -> Void) {
     do { try block() } catch { self.error = error.localizedDescription }
   }
+  func copyDraft(from source: Studio) {
+    guard idle, docs.isEmpty else { return }
+    docs = source.docs
+    generation += 1
+    refreshing = false
+    readingCapabilities = false
+    queue = source.queue
+    deviceState = source.deviceState
+    printers = source.printers
+    capabilities = source.capabilities
+    o = source.o
+    pageMode = source.pageMode
+    rangeText = source.rangeText
+    index = source.index
+    copies = source.copies
+    zoom = source.zoom
+    advanced = source.advanced
+    boundary = source.boundary
+    quick = true
+  }
   private struct Draft {
     let docs: [Source], options: Options, mode: PageMode, range: String
     let index: Int, copies: Int, zoom: Double, quick: Bool, tab: Int, queue: String
+    let boundary: Bool, advanced: Bool, thumbnails: Bool
   }
   private var drafts = [Draft]()
   var hasDraft: Bool { !drafts.isEmpty }
@@ -342,12 +406,16 @@ enum Spool {
     guard !busy, back == nil else { return }
     if let draft = drafts.popLast() {
       docs = draft.docs
+      pageMode = .all
+      o = draft.options
       pageMode = draft.mode
       rangeText = draft.range
-      o = draft.options
       index = draft.index
       copies = draft.copies
       zoom = draft.zoom
+      boundary = draft.boundary
+      advanced = draft.advanced
+      thumbnails = draft.thumbnails
       tab = draft.tab
       quick = draft.quick
       if !draft.queue.isEmpty && queue != draft.queue {
@@ -437,12 +505,13 @@ enum Spool {
   private func accept(_ added: [Source], external: Bool) {
     guard !added.isEmpty else { return }
     // A print-dialog job must never include earlier documents.
-    if external || quick {
+    if external || (quick && !independent) {
       if !docs.isEmpty {
         drafts.append(
           Draft(
             docs: docs, options: o, mode: pageMode, range: rangeText, index: index, copies: copies,
-            zoom: zoom, quick: quick, tab: tab, queue: queue))
+            zoom: zoom, quick: quick, tab: tab, queue: queue, boundary: boundary,
+            advanced: advanced, thumbnails: thumbnails))
       }
       docs = added
       quick = true
@@ -488,8 +557,10 @@ enum Spool {
       }
       rangeText = PageRanges.label(kept)
     }
-    if let anchor, let source = updated.firstIndex(where: { $0.id == oldDocs[anchor.doc].id }) {
-      index = faces.firstIndex { $0.doc == source && $0.pages.contains(anchor.pages[0]) } ?? 0
+    if let anchor, let first = anchor.pages.first,
+      let source = updated.firstIndex(where: { $0.id == oldDocs[anchor.doc].id })
+    {
+      index = faces.firstIndex { $0.doc == source && $0.pages.contains(first) } ?? 0
     } else if only && !updated.isEmpty {
       pageMode = .ranges
       rangeText = ""

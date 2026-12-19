@@ -47,6 +47,17 @@ struct Paper: Codable, Hashable, Identifiable {
   ]
 }
 
+struct Layout: Codable, Hashable {
+  enum Mode: String, Codable { case grid, repeatPage, booklet }
+  var mode: Mode = .grid
+  var columnFirst = false
+  var border = false
+  // Whole millimetres, in addition to hardware margins. nil keeps the original grid spacing.
+  var gap: Int?
+  var margin = 0
+  var valid: Bool { (0...30).contains(gap ?? 0) && (0...50).contains(margin) }
+}
+
 struct Options: Codable, Hashable {
   static var media: [String] {
     [tr("Plain paper"), tr("Lightweight paper"), tr("Glossy photo paper")]
@@ -64,7 +75,7 @@ struct Options: Codable, Hashable {
       tr("Automatic · Long edge"), tr("Automatic · Short edge"),
     ]
   }
-  static let per = [1, 2, 4, 8, 16]
+  static let per = [1, 2, 4, 6, 8, 9, 12, 16, 25]
   var paper = 0, medium = 0, color = 1, quality = 1, duplex = 0, up = 1
   var landscape = false, fit = 0, resolution = 0, optimize = 0, intent = 0
   // Keep legacy indices decodable. New selections persist stable IPP keywords.
@@ -72,6 +83,23 @@ struct Options: Codable, Hashable {
   var mediaType: String?
   var dpi: String?
   var feed: String?
+  var arrangement: Layout?
+  var layout: Layout {
+    get { arrangement ?? Layout() }
+    set { arrangement = newValue == Layout() ? nil : newValue }
+  }
+  var booklet: Bool { layout.mode == .booklet }
+  mutating func setMode(_ mode: Layout.Mode, autoShort: Bool) {
+    layout.mode = mode
+    if booklet {
+      up = 2
+      landscape = true
+      duplex = automatic && autoShort ? 4 : 2
+      fit = 0
+    } else if mode == .repeatPage && up == 1 {
+      up = 2
+    }
+  }
   var selectedPaper: Paper { stock ?? Paper.legacy[paper] }
   var automatic: Bool { duplex == 3 || duplex == 4 }
   var sides: String {
@@ -82,7 +110,9 @@ struct Options: Codable, Hashable {
       && [4, 5, 6, 3, 5, 3, 4, 5, 2].enumerated().allSatisfy { i, n in
         (0..<n).contains(
           [paper, medium, color, quality, duplex, fit, resolution, optimize, intent][i])
-      } && Self.per.contains(up)
+      } && Self.per.contains(up) && layout.valid
+      && (!booklet || (landscape && up == 2 && [2, 4].contains(duplex)))
+      && (layout.mode != .repeatPage || up > 1)
   }
   var size: CGSize {
     let sheet = selectedPaper
@@ -91,6 +121,14 @@ struct Options: Codable, Hashable {
       height: CGFloat(landscape ? sheet.width : sheet.height) * 72 / 2540)
   }
   var area: CGRect {
+    let printable = printableArea
+    guard booklet else { return printable }
+    // Keep the fold at the centre of the physical sheet even with asymmetric device margins.
+    let inset = max(printable.minX, size.width - printable.maxX)
+    return CGRect(
+      x: inset, y: printable.minY, width: max(0, size.width - 2 * inset), height: printable.height)
+  }
+  private var printableArea: CGRect {
     let box = CGRect(origin: .zero, size: size)
     guard let m = selectedPaper.margins else {
       let inset = selectedPaper.borderless ? 0 : min(15, min(size.width, size.height) / 4)
@@ -104,18 +142,33 @@ struct Options: Codable, Hashable {
       width: size.width - CGFloat(landscape ? m.bottom + m.top : m.left + m.right) * unit,
       height: size.height - CGFloat(landscape ? m.left + m.right : m.bottom + m.top) * unit)
   }
+  var grid: (columns: Int, rows: Int) {
+    let short = [1: 1, 2: 1, 4: 2, 6: 2, 8: 2, 9: 3, 12: 3, 16: 4, 25: 5][up] ?? 1
+    return landscape ? (up / short, short) : (short, up / short)
+  }
+  var requestedInset: CGFloat { CGFloat(layout.margin) * 72 / 25.4 }
+  var requestedGap: CGFloat { layout.gap.map { CGFloat($0) * 72 / 25.4 } ?? 0 }
+  var fitsGrid: Bool {
+    let (cols, rows) = grid
+    return area.width - 2 * requestedInset - CGFloat(cols - 1) * requestedGap >= CGFloat(cols)
+      && area.height - 2 * requestedInset - CGFloat(rows - 1) * requestedGap >= CGFloat(rows)
+  }
   var slots: [CGRect] {
-    let short = up >= 16 ? 4 : up >= 4 ? 2 : 1
-    let cols = landscape ? up / short : short
-    let rows = up / cols
-    let w = area.width / CGFloat(cols)
-    let h = area.height / CGFloat(rows)
+    let (cols, rows) = grid
+    let frame = area
+    let inset = fitsGrid ? requestedInset : 0
+    let box = frame.insetBy(dx: inset, dy: inset)
+    let gap = fitsGrid ? requestedGap : 0
+    let w = (box.width - CGFloat(cols - 1) * gap) / CGFloat(cols)
+    let h = (box.height - CGFloat(rows - 1) * gap) / CGFloat(rows)
+    let oldInset = layout.gap == nil && up > 1 ? min(2, min(w, h) * 0.4) : 0
     return (0..<up).map { i in
-      CGRect(
-        x: area.minX + CGFloat(i % cols) * w, y: area.minY + CGFloat(rows - 1 - i / cols) * h,
+      let col = layout.columnFirst ? i / rows : i % cols
+      let row = layout.columnFirst ? i % rows : i / cols
+      return CGRect(
+        x: box.minX + CGFloat(col) * (w + gap), y: box.maxY - h - CGFloat(row) * (h + gap),
         width: w, height: h
-      )
-      .insetBy(dx: up == 1 ? 0 : 2, dy: up == 1 ? 0 : 2)
+      ).insetBy(dx: oldInset, dy: oldInset)
     }
   }
 
@@ -124,6 +177,14 @@ struct Options: Codable, Hashable {
 struct Preset: Codable, Identifiable, Equatable {
   var name: String
   var settings: Options
+  var icon: String?
+  var queue: String?
+  var lastUsed: Date?
+  static let icons = [
+    "slider.horizontal.3", "doc.text", "book", "photo", "leaf", "printer", "graduationcap", "star",
+  ]
+  var symbol: String { icon.flatMap { Self.icons.contains($0) ? $0 : nil } ?? Self.icons[0] }
+  func available(on id: String) -> Bool { queue == nil || queue == id }
   var id: String { name }
   // Stored names stay unchanged for compatibility with v0.4 presets.
   var displayName: String {
@@ -194,11 +255,17 @@ struct Source: Identifiable {
 }
 struct Face {
   let doc: Int
-  let pages: [Int]
+  let cells: [Int?]
+  var pages: [Int] { cells.compactMap { $0 } }
   let rotate: Bool
   init(_ doc: Int, _ pages: [Int], _ rotate: Bool = false) {
     self.doc = doc
-    self.pages = pages
+    self.cells = pages
+    self.rotate = rotate
+  }
+  init(_ doc: Int, cells: [Int?], rotate: Bool = false) {
+    self.doc = doc
+    self.cells = cells
     self.rotate = rotate
   }
 }
@@ -229,13 +296,29 @@ struct Plan {
         ids = Array(0..<counts[d])
       }
       if ids.isEmpty { continue }
-      let sides = stride(from: 0, to: ids.count, by: o.up).map {
-        Face(d, Array(ids[$0..<min($0 + o.up, ids.count)]))
+      var sides = [Face]()
+      switch o.layout.mode {
+      case .grid:
+        sides = stride(from: 0, to: ids.count, by: o.up).map {
+          Face(d, Array(ids[$0..<min($0 + o.up, ids.count)]))
+        }
+      case .repeatPage:
+        sides = ids.map { Face(d, Array(repeating: $0, count: o.up)) }
+      case .booklet:
+        let padded = ((ids.count + 3) / 4) * 4
+        func page(_ n: Int) -> Int? { n < ids.count ? ids[n] : nil }
+        for sheet in 0..<(padded / 4) {
+          let low = 2 * sheet
+          let high = padded - 1 - low
+          sides.append(Face(d, cells: [page(high), page(low)]))
+          sides.append(Face(d, cells: [page(low + 1), page(high - 1)]))
+        }
       }
       faces += sides
       for i in stride(from: 0, to: sides.count, by: o.duplex == 0 ? 1 : 2) {
-        let back = o.duplex != 0 && i + 1 < sides.count ? sides[i + 1].pages : []
-        pairs.append((sides[i], Face(d, back, !o.automatic && ((o.duplex == 2) != rotateBack))))
+        let back = o.duplex != 0 && i + 1 < sides.count ? sides[i + 1].cells : []
+        pairs.append(
+          (sides[i], Face(d, cells: back, rotate: !o.automatic && ((o.duplex == 2) != rotateBack))))
       }
     }
     // Both passes use the same number of collated copies. Each copy has its own trailing blank.
@@ -296,6 +379,7 @@ enum Renderer {
     _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool, sink: CGDataConsumer,
     progress: (Int) throws -> Void = { _ in }
   ) throws {
+    guard o.fitsGrid else { throw Problem(tr("Reduce spacing or margins to fit this paper.")) }
     var box = CGRect(origin: .zero, size: o.size)
     guard !faces.isEmpty, let out = CGContext(consumer: sink, mediaBox: &box, nil) else {
       throw Problem(tr("Could not create the print PDF."))
@@ -348,7 +432,8 @@ enum Renderer {
   static func mayClip(_ doc: Source, _ face: Face, _ o: Options) -> Bool {
     doc.drawLock.lock()
     defer { doc.drawLock.unlock() }
-    for (i, r) in zip(face.pages, o.slots) {
+    for (i, r) in zip(face.cells, o.slots) {
+      guard let i else { continue }
       guard let page = doc.document.page(at: i) else { return true }
       let crop = page.bounds(for: .cropBox)
       var w = crop.width
@@ -373,7 +458,8 @@ enum Renderer {
     let source = docs[face.doc]
     source.drawLock.lock()
     defer { source.drawLock.unlock() }
-    for (index, r) in zip(face.pages, o.slots) {
+    for (index, r) in zip(face.cells, o.slots) {
+      guard let index else { continue }
       guard let p = docs[face.doc].document.page(at: index) else {
         throw Problem(tr("Could not read page %@.", index + 1))
       }
@@ -395,6 +481,10 @@ enum Renderer {
       c.translateBy(x: -b.midX, y: -b.midY)
       p.draw(with: .cropBox, to: c)
       c.restoreGState()
+      if o.layout.border {
+        c.setStrokeColor(gray: 0, alpha: 1)
+        c.stroke(r.insetBy(dx: 0.25, dy: 0.25), width: 0.5)
+      }
     }
   }
 }

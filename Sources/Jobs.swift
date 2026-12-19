@@ -30,11 +30,38 @@ struct Submission: Codable {
   let queue: String
   let options: Options
   let copies: Int
-  var arguments: [String] { options.arguments + ["copies=\(copies)", "Collate=True"] }
+  // Snapshot the negotiated attributes for retries and the second manual pass.
+  var profile: PrinterCapabilities?
+  var arguments: [String] {
+    // Older pending backs only store their legacy paper index.
+    let caps = profile ?? PrinterCapabilities(papers: Paper.legacy)
+    return caps.arguments(for: options) + ["copies=\(copies)", "Collate=True"]
+  }
+
+  func validateDuplex(_ current: PrinterCapabilities) throws {
+    guard options.automatic else { return }
+    let checked = current.adjusted(options)
+    guard current.duplexChoices.contains(options.duplex), copies <= current.maxCopies,
+      checked.selectedPaper == options.selectedPaper,
+      checked.mediaType == options.mediaType, checked.feed == options.feed
+    else {
+      throw Problem(tr("Refresh printer capabilities and review the print settings."))
+    }
+  }
 
   func send(_ file: URL) throws -> Int32 {
-    guard PrinterService.list().contains(where: { $0.id == queue && $0.available }) else {
+    guard let printer = PrinterService.list().first(where: { $0.id == queue && $0.available })
+    else {
       throw QueueUnavailable()
+    }
+    guard (profile ?? PrinterCapabilities()).duplexChoices.contains(options.duplex),
+      copies <= (profile?.maxCopies ?? 99)
+    else {
+      throw Problem(tr("Refresh printer capabilities and review the print settings."))
+    }
+    if options.automatic {
+      // A queue may have been replaced while rendering, or since a failed job.
+      try validateDuplex(PrinterService.inspect(printer).1)
     }
     var opts: UnsafeMutablePointer<cups_option_t>?
     var count: Int32 = 0
@@ -88,10 +115,11 @@ enum JobState: Int {
 
 struct TrackedJob: Identifiable {
   enum Pass {
-    case single, fronts, backs
+    case single, fronts, backs, automatic
     var label: String {
       switch self {
       case .single: return tr("Single-sided")
+      case .automatic: return tr("Automatic duplex")
       case .fronts: return tr("Front sides")
       case .backs: return tr("Back sides")
       }

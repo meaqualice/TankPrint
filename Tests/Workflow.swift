@@ -146,3 +146,74 @@ private final class FakeQueue {
   print("PASS 失效的背面确认、损坏恢复记录清理")
   print("PASS 取消正面、重试正面和放弃背面清理")
 }
+
+@MainActor func checkAutomaticDuplex() async throws {
+  let files = try PrintFiles()
+  defer { withExtendedLifetime(files) {} }
+  let store = RecoveryStore(folder: files.folder.appendingPathComponent("Pending"))
+  let duplex = PrinterCapabilities(
+    papers: [.a4], media: ["stationery"], resolutions: ["600dpi"],
+    colors: ["color", "monochrome"],
+    sides: ["one-sided", "two-sided-long-edge", "two-sided-short-edge"],
+    maxCopies: 5, fromQueue: true)
+  for edge in [3, 4] {
+    let studio = Studio(
+      recovery: store, initialQueue: "Duplex",
+      send: { job, url in
+        let expected = edge == 3 ? "two-sided-long-edge" : "two-sided-short-edge"
+        precondition(job.arguments.contains("sides=" + expected))
+        precondition(job.arguments.contains("copies=3") && job.arguments.contains("Collate=True"))
+        precondition(CGPDFDocument(url as CFURL)?.numberOfPages == 6)
+        return Int32(edge)
+      })
+    studio.printers = [
+      Printer(
+        id: "Duplex", name: "Office", isDefault: true, paused: false,
+        accepting: true, reportedOffline: false, network: true)
+    ]
+    studio.sample()
+    studio.docs.append(Source(studio.docs[0].document))
+    studio.pageMode = .ranges
+    studio.rangeText = "1-5,33-35"
+    studio.copies = 3
+    studio.installCapabilities(duplex)
+    studio.applySettings(Options(color: 0, duplex: edge, up: 2))
+    let plan = studio.plan
+    precondition(plan.sheets == 9 && plan.backs.isEmpty && plan.faces.count == 5)
+    precondition(plan.fronts.map(\.pages) == [[0, 1], [2, 3], [4], [], [0, 1], [2]])
+    precondition(
+      plan.fronts.map(\.doc) == [0, 0, 0, 0, 1, 1] && !plan.fronts.contains(where: \.rotate))
+    let single = Plan(counts: [5], options: studio.o, copies: 4, current: (0, 2))
+    precondition(
+      single.faces.count == 1 && single.fronts.map(\.pages) == [[2], []] && single.sheets == 4)
+    let encoded = try JSONEncoder().encode(studio.submission)
+    let decoded = try JSONDecoder().decode(Submission.self, from: encoded)
+    precondition(decoded.arguments == studio.submission.arguments)
+    try decoded.validateDuplex(duplex)
+    do {
+      try decoded.validateDuplex(PrinterCapabilities(sides: ["one-sided"]))
+      fatalError("Duplex capability changed during rendering")
+    } catch is Problem {}
+    studio.printJob()
+    try await idle(studio)
+    precondition(
+      studio.error.isEmpty && studio.history.count == 1 && studio.history.first?.pass == .automatic)
+    precondition(!store.exists && studio.back == nil)
+    studio.installCapabilities(
+      PrinterCapabilities(colors: ["monochrome"], sides: ["one-sided"], maxCopies: 1))
+    precondition(
+      studio.o.duplex == 0 && studio.o.color == 1 && studio.copies == 1
+        && !studio.adjustment.isEmpty)
+    precondition(studio.submission.arguments.contains("sides=one-sided"))
+    studio.applySettings(Options(duplex: 2, up: 2))
+    precondition(
+      studio.plan.backs.count == 3 && studio.submission.arguments.contains("sides=one-sided"))
+  }
+  let legacy = Data(
+    #"{"paper":2,"medium":4,"color":1,"quality":1,"duplex":1,"up":2,"landscape":false,"fit":0,"resolution":2,"optimize":0,"intent":0}"#
+      .utf8)
+  let old = try JSONDecoder().decode(Options.self, from: legacy)
+  precondition(
+    old.valid && duplex.adjusted(old).dpi == "600dpi" && duplex.adjusted(old).mediaType == "")
+  print("PASS 自动双面长短边、单作业提交、逐文件补白、逐份打印、旧预设迁移及切换队列")
+}

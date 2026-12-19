@@ -21,7 +21,7 @@ struct Printer: Identifiable, Equatable {
   }
   var available: Bool { !paused && accepting }
   var title: String {
-    id == "HP_Smart_Tank_510_series" ? "HP Smart Tank 519" : name
+    name
   }
   var queueStatus: String {
     if paused { return tr("Queue paused") }
@@ -33,8 +33,7 @@ struct Printer: Identifiable, Equatable {
     // Never redirect a saved job to a different destination on disappearance.
     if !saved.isEmpty { return saved }
     let enabled = list.filter(\.available)
-    return enabled.first { $0.id == "HP_Smart_Tank_510_series" }?.id
-      ?? enabled.first(where: \.isDefault)?.id ?? enabled.first?.id ?? list.first?.id ?? ""
+    return enabled.first(where: \.isDefault)?.id ?? enabled.first?.id ?? list.first?.id ?? ""
   }
 }
 
@@ -91,10 +90,139 @@ enum PrinterService {
         network: ipp, reasons: reasons)
     }.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
   }
-  static func probe(_ printer: Printer) -> DeviceState {
-    guard printer.network else { return printer.reportedOffline ? .unreachable : .unknown }
-    guard let dest = cupsGetNamedDest(nil, printer.id, nil) else { return .unknown }
+  static func inspect(_ printer: Printer) -> (DeviceState, PrinterCapabilities) {
+    let fallback: DeviceState = printer.reportedOffline ? .unreachable : .unknown
+    guard let dest = cupsGetNamedDest(nil, printer.id, nil) else { return (fallback, .init()) }
     defer { cupsFreeDests(1, dest) }
-    return DeviceState(tp_device_state(dest))
+    var queue = PrinterCapabilities()
+    if let response = tp_attributes(dest, 0) {
+      queue = IPPAttributes(response).capabilities()
+      queue.fromQueue = true
+      ippDelete(response)
+    }
+    guard printer.network else { return (fallback, queue) }
+    guard let response = tp_attributes(dest, 1) else { return (.unreachable, queue) }
+    defer { ippDelete(response) }
+    let live = IPPAttributes(response)
+    var device = live.capabilities()
+    device.fromDevice = true
+    return (live.state, queue.merging(device))
+  }
+}
+
+// Borrow the response only while decoding. No CUPS pointers escape the worker.
+struct IPPAttributes {
+  let response: OpaquePointer
+  init(_ response: OpaquePointer) { self.response = response }
+  func integer(_ key: String) -> Int? {
+    guard let a = ippFindAttribute(response, key, IPP_TAG_INTEGER) else { return nil }
+    return Int(ippGetInteger(a, 0))
+  }
+  var state: DeviceState {
+    if let accept = ippFindAttribute(response, "printer-is-accepting-jobs", IPP_TAG_BOOLEAN),
+      ippGetBoolean(accept, 0) == 0
+    {
+      return .refusing
+    }
+    guard let a = ippFindAttribute(response, "printer-state", IPP_TAG_ENUM) else { return .unknown }
+    return DeviceState(ippGetInteger(a, 0))
+  }
+  func values<T: Hashable>(_ key: String, _ tag: ipp_tag_t, _ read: (OpaquePointer, Int32) -> T?)
+    -> [T]
+  {
+    guard let attr = ippFindAttribute(response, key, tag) else { return [] }
+    var seen = Set<T>()
+    return (0..<ippGetCount(attr)).compactMap { index in
+      guard let value = read(attr, index), seen.insert(value).inserted else { return nil }
+      return value
+    }
+  }
+  func keys(_ key: String) -> [String] {
+    values(key, IPP_TAG_KEYWORD) { a, i in
+      guard let raw = ippGetString(a, i, nil) else { return nil }
+      let value = String(cString: raw)
+      guard !value.isEmpty, value.utf8.count <= 255,
+        !value.contains(where: { $0.isWhitespace || $0 == "," || $0 == "=" })
+      else { return nil }
+      return value
+    }
+  }
+  private func papers() -> [Paper] {
+    let database: [Paper] = values("media-col-database", IPP_TAG_BEGIN_COLLECTION) { a, i in
+      guard let item = ippGetCollection(a, i),
+        let dims = ippFindAttribute(item, "media-size", IPP_TAG_BEGIN_COLLECTION),
+        let pair = ippGetCollection(dims, 0)
+      else { return nil }
+      let size = IPPAttributes(pair)
+      let data = IPPAttributes(item)
+      guard let w = size.integer("x-dimension"), let h = size.integer("y-dimension"),
+        let left = data.integer("media-left-margin"),
+        let bottom = data.integer("media-bottom-margin"),
+        let right = data.integer("media-right-margin"), let top = data.integer("media-top-margin")
+      else { return nil }
+      let sheet = Paper(
+        id: data.keys("media-size-name").first ?? "-", width: w, height: h,
+        margins: .init(left: left, bottom: bottom, right: right, top: top))
+      return sheet.valid ? sheet : nil
+    }
+    let names = keys("media-supported")
+    if names.isEmpty {
+      var seen = Set<String>()
+      return database.filter { $0.id != "-" && seen.insert($0.id).inserted }
+    }
+    return names.compactMap { key in
+      guard !key.hasPrefix("custom_min_"), !key.hasPrefix("custom_max_") else { return nil }
+      guard let m = pwgMediaForPWG(key) ?? pwgMediaForLegacy(key) ?? pwgMediaForPPD(key) else {
+        return database.first { $0.id == key }
+      }
+      var paper = Paper(id: key, width: Int(m.pointee.width), height: Int(m.pointee.length))
+      guard paper.valid else { return nil }
+      let matches = database.filter { $0.width == paper.width && $0.height == paper.height }
+      let zero = paper.borderless || key.lowercased().contains("borderless")
+      let variants = matches.filter { $0.borderless == zero }
+      // Some devices describe several trays with different margins for a single size.
+      // Use their common printable area until more specific combinations are known.
+      let exact = variants.filter { $0.id == key }
+      let candidates = exact.isEmpty ? variants : exact
+      if !candidates.isEmpty {
+        let edges = candidates.compactMap(\.margins)
+        paper.margins = .init(
+          left: edges.map(\.left).max() ?? 0, bottom: edges.map(\.bottom).max() ?? 0,
+          right: edges.map(\.right).max() ?? 0, top: edges.map(\.top).max() ?? 0)
+      } else if matches.count == 1 {
+        paper.margins = matches.first?.margins
+      }
+      if !paper.valid { return nil }
+      return paper
+    }
+  }
+  func capabilities() -> PrinterCapabilities {
+    var c = PrinterCapabilities()
+    c.papers = papers()
+    c.defaultPaper = keys("media-default").first
+    c.media = keys("media-type-supported").filter { $0 != "auto" }
+    c.sources = keys("media-source-supported").filter { $0 != "auto" }
+    c.sides = keys("sides-supported")
+    c.colors = keys("print-color-mode-supported")
+    c.quality = values("print-quality-supported", IPP_TAG_ENUM) { a, i in
+      let value = Int(ippGetInteger(a, i)) - 3
+      return (0...2).contains(value) ? value : nil
+    }
+    c.resolutions = values("printer-resolution-supported", IPP_TAG_RESOLUTION) { a, i in
+      var y: Int32 = 0
+      var units = IPP_RES_PER_INCH
+      let x = ippGetResolution(a, i, &y, &units)
+      guard x > 0, y > 0 else { return nil }
+      return (x == y ? "\(x)" : "\(x)x\(y)") + (units == IPP_RES_PER_INCH ? "dpi" : "dpcm")
+    }
+    if let a = ippFindAttribute(response, "copies-supported", IPP_TAG_RANGE) {
+      var upper: Int32 = 0
+      _ = ippGetRange(a, 0, &upper)
+      if upper > 0 { c.maxCopies = min(99, Int(upper)) }
+    }
+    c.optimization = keys("print-content-optimize-supported")
+    c.intent = keys("print-rendering-intent-supported")
+    c.scaling = keys("print-scaling-supported")
+    return c
   }
 }

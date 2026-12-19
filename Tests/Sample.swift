@@ -3,11 +3,16 @@ import PDFKit
 @main struct SampleCheck {
   @MainActor static func main() async throws {
     if CommandLine.arguments.contains("--jobs") {
-      let states = JobState.read("HP_Smart_Tank_510_series")
+      let queue = Printer.preferred(PrinterService.list(), saved: "")
+      guard !queue.isEmpty else {
+        print("No queues")
+        return
+      }
+      let states = JobState.read(queue)
       print("CUPS", cupsLastError().rawValue, "jobs", states.count)
       return
     }
-    for id in ["HP_Smart_Tank_510_series", "Second_Queue"] {
+    for id in ["First_Queue", "Second_Queue"] {
       let request = Submission(queue: id, options: Options(), copies: 99)
       precondition(
         request.queue == id && request.arguments.contains("copies=99")
@@ -123,5 +128,6 @@ import PDFKit
     precondition(studio.faces.count == 16)
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
     try await checkWorkflow()
+    try await checkAutomaticDuplex()
   }
 }

@@ -60,7 +60,6 @@
 "Media" = "介质";
 "Quality" = "质量";
 "Color" = "颜色";
-"Monochrome requested. Black ink alone is not guaranteed." = "请求单色输出，实际用墨待验证。";
 "Orientation" = "方向";
 "Portrait" = "纵向";
 "Landscape" = "横向";
@@ -84,7 +83,6 @@
 "Rendering intent" = "渲染意图";
 "Perceptual" = "感知";
 "Show layout guides" = "显示排版边界";
-"1200 dpi is a request. The preferred URF input is 600 dpi." = "1200 dpi 仅为请求，URF 首选输入为 600 dpi。";
 "Save Preset…" = "存为预设…";
 "Restore Defaults" = "恢复默认";
 "Print Order" = "打印顺序";
@@ -120,12 +118,9 @@
 "Import Presets (Skip Duplicates)…" = "导入预设（跳过重名）…";
 "Invalid preset settings." = "预设参数无效";
 "Could not generate a preview." = "预览生成失败";
-"A4 Borderless" = "A4 无边距";
 "Plain paper" = "普通纸";
 "Lightweight paper" = "轻薄纸";
 "Glossy photo paper" = "光面照片纸";
-"HP specialty glossy" = "HP 特种光面纸";
-"HP specialty matte" = "HP 特种哑光纸";
 "Color output" = "彩色";
 "Monochrome" = "单色灰度";
 "Black and white (binary)" = "纯黑白（二值化）";
@@ -247,3 +242,17 @@
 "Queue: %@ · Copies: %@. Check every front, reload the stack and confirm no backs have been sent." = "队列：%@ · 份数：%@。请逐张核对正面、放回纸叠，并确认尚未提交背面。";
 "Out of paper" = "缺纸";
 "Paper jam" = "卡纸";
+"%@ Borderless" = "%@ 无边距";
+"Automatic · Long edge" = "自动双面 · 长边翻转";
+"Automatic · Short edge" = "自动双面 · 短边翻转";
+"Automatic duplex" = "自动双面";
+"Some settings were adjusted for this printer. Review before printing." = "部分选项已根据打印机能力调整，请在打印前核对。";
+"Refresh printer capabilities and review the print settings." = "请刷新打印机能力，并核对打印设置。";
+"Printer default" = "打印机默认";
+"Paper source" = "纸盒";
+"Grayscale output does not guarantee black ink alone." = "灰度输出不能保证仅使用黑墨。";
+"Reading printer capabilities…" = "正在读取打印机能力…";
+"Capabilities unavailable. Using basic settings." = "无法读取设备能力，使用基础设置。";
+"%@ · Paper sizes: %@ · Media types: %@" = "%@ · %@ 种纸张规格 · %@ 种介质";
+"The printer flips sheets. Odd-length documents are padded to start the next file on a new sheet." = "由打印机自动翻纸。文件排版后为奇数面时补白，下一文件从新纸开始。";
+"Rendering quality" = "渲染质量";

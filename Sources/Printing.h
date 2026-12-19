@@ -1,32 +1,43 @@
 #include <cups/cups.h>
 #include <string.h>
 
-// Ask the device, not the local scheduler. No jobs are created.
-static inline int tp_device_state(cups_dest_t *dest) {
-    char resource[1024] = {0};
-    http_t *http = cupsConnectDest(dest, CUPS_DEST_FLAGS_DEVICE, 3500, NULL,
-                                   resource, sizeof resource, NULL, NULL);
-    if (!http) return -1;
-    httpSetTimeout(http, 4.0, NULL, NULL);
-    char host[1024] = {0}, uri[4096] = {0};
-    httpGetHostname(http, host, sizeof host);
-    httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof uri, httpIsEncrypted(http) ? "ipps":"ipp",
-                    NULL, host, httpAddrPort(httpGetAddress(http)), resource);
-    ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
-    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
-    const char *attrs[] = {"printer-state", "printer-is-accepting-jobs"};
-    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 2, NULL, attrs);
-    ipp_t *response = cupsDoRequest(http, req, resource);
-    int state = 0;
-    if (response && ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST) {
-        ipp_attribute_t *a = ippFindAttribute(response, "printer-state", IPP_TAG_ENUM);
-        ipp_attribute_t *accept = ippFindAttribute(response, "printer-is-accepting-jobs", IPP_TAG_BOOLEAN);
-        if (a) state = ippGetInteger(a,0);
-        if (accept && !ippGetBoolean(accept,0)) state = 6;
+#include <cups/pwg.h>
+
+// The caller owns the returned IPP response. Only send Get-Printer-Attributes.
+static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
+    char resource[1024] = {0}, host[1024] = "localhost", uri[4096] = {0};
+    http_t *http = NULL;
+    if (device) {
+        http = cupsConnectDest(dest, CUPS_DEST_FLAGS_DEVICE, 3500, NULL,
+                               resource, sizeof resource, NULL, NULL);
+        if (!http) return NULL;
+        httpSetTimeout(http, 4.0, NULL, NULL);
+        httpGetHostname(http, host, sizeof host);
+    } else {
+        snprintf(resource, sizeof resource, "/printers/%s", dest->name);
     }
-    if (response) ippDelete(response);
-    httpClose(http);
-    return state;
+    httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof uri,
+                    http && httpIsEncrypted(http) ? "ipps" : "ipp", NULL, host,
+                    http ? httpAddrPort(httpGetAddress(http)) : ippPort(), resource);
+    ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    if (!req) { if (http) httpClose(http); return NULL; }
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    const char *attrs[] = {
+        "printer-state", "printer-is-accepting-jobs", "media-supported", "media-default",
+        "media-col-database", "media-type-supported", "media-source-supported",
+        "print-color-mode-supported", "print-quality-supported", "printer-resolution-supported",
+        "sides-supported", "copies-supported", "print-content-optimize-supported",
+        "print-rendering-intent-supported", "print-scaling-supported"
+    };
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes",
+                  sizeof(attrs) / sizeof(attrs[0]), NULL, attrs);
+    ipp_t *response = cupsDoRequest(http, req, resource);
+    if (http) httpClose(http);
+    if (response && ippGetStatusCode(response) >= IPP_STATUS_ERROR_BAD_REQUEST) {
+        ippDelete(response);
+        return NULL;
+    }
+    return response;
 }
 
 // Query the local scheduler only for jobs that need an explanation.

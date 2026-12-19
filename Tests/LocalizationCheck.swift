@@ -8,7 +8,7 @@ import Foundation
     defer { defaults.set(previous, forKey: AppLanguage.key) }
     let presetData = try JSONEncoder().encode(Preset.standard)
     let custom = Preset(name: "我的打印 100%", settings: Options(duplex: 1, up: 8))
-    let arguments = custom.settings.arguments
+    let arguments = PrinterCapabilities().arguments(for: custom.settings)
     var keys = Set<String>()
     for language in [AppLanguage.chinese, .english, .chinese] {
       defaults.set(language.rawValue, forKey: AppLanguage.key)
@@ -23,14 +23,17 @@ import Foundation
       precondition(tr("Print…") == (english ? "Print…" : "打印…"))
       precondition(tr("Pages per side count", 16) == (english ? "16" : "16 页"))
       precondition(
-        tr("Print to %@?", "HP 100%") == (english ? "Print to HP 100%?" : "发送至 HP 100%？"))
+        tr("Print to %@?", "Office 100%")
+          == (english ? "Print to Office 100%?" : "发送至 Office 100%？"))
       precondition(Options.media.first == (english ? "Plain paper" : "普通纸"))
       precondition(Options.colors[0] == (english ? "Color" : "彩色"))
       precondition(DeviceState.ready.label == (english ? "Online · Ready" : "在线 · 就绪"))
       let presets = try JSONDecoder().decode([Preset].self, from: presetData)
       precondition(presets == Preset.standard)
       precondition(presets[0].displayName == (english ? "Everyday Documents" : "日常文档"))
-      precondition(custom.displayName == custom.name && custom.settings.arguments == arguments)
+      precondition(
+        custom.displayName == custom.name
+          && PrinterCapabilities().arguments(for: custom.settings) == arguments)
       do {
         _ = try PageRanges.parse("7-1", total: 10)
         fatalError()

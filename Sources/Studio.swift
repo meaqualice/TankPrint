@@ -36,10 +36,48 @@ enum Spool {
   @Published var deviceState: DeviceState = .checking
   @Published var refreshing = false
   private var generation = 0
+  @Published private(set) var capabilities = PrinterCapabilities()
+  @Published private(set) var readingCapabilities = false
+  @Published var adjustment = ""
+  func applySettings(_ settings: Options) {
+    guard !readingCapabilities else {
+      o = settings
+      return
+    }
+    let adjusted = capabilities.adjusted(settings)
+    let changed =
+      ((settings.stock != nil || settings.paper != 0)
+        && settings.selectedPaper.id != adjusted.selectedPaper.id)
+      || settings.duplex != adjusted.duplex || settings.color != adjusted.color
+      || settings.quality != adjusted.quality || settings.medium >= 3
+      || (settings.medium > 0 && adjusted.mediaType == "")
+      || (settings.mediaType != nil && settings.mediaType != adjusted.mediaType)
+      || (settings.dpi != nil && settings.dpi != adjusted.dpi)
+      || (settings.resolution != 0 && adjusted.dpi == nil)
+      || settings.feed != adjusted.feed || settings.optimize != adjusted.optimize
+      || settings.intent != adjusted.intent
+    adjustment =
+      changed ? tr("Some settings were adjusted for this printer. Review before printing.") : ""
+    o = adjusted
+  }
+  func installCapabilities(_ profile: PrinterCapabilities) {
+    readingCapabilities = false
+    capabilities = profile
+    applySettings(o)
+    if copies > profile.maxCopies {
+      copies = profile.maxCopies
+      adjustment = tr("Some settings were adjusted for this printer. Review before printing.")
+    }
+  }
+  var submission: Submission {
+    Submission(queue: queue, options: o, copies: copies, profile: capabilities)
+  }
   var printer: Printer? { printers.first { $0.id == queue } }
   var printerTitle: String { printer?.title ?? tr("No printer selected") }
   var canSubmit: Bool {
-    !damagedRecovery && canPrint && printer?.available == true && deviceState != .refusing
+    !damagedRecovery && !readingCapabilities && canPrint && printer?.available == true
+      && deviceState != .refusing && capabilities.duplexChoices.contains(o.duplex)
+      && (1...capabilities.maxCopies).contains(copies)
   }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
@@ -54,7 +92,11 @@ enum Spool {
     generation += 1
     let request = generation
     refreshing = true
-    if !automatic { deviceState = .checking }
+    if !automatic {
+      deviceState = .checking
+      readingCapabilities = true
+      adjustment = ""
+    }
     Task {
       let list = await Task.detached(priority: .utility) { PrinterService.list() }.value
       guard request == generation else { return }
@@ -62,14 +104,19 @@ enum Spool {
       printers = list
       guard let selected = printer else {
         deviceState = .unknown
+        installCapabilities(PrinterCapabilities())
         refreshing = false
         report = ""
         return
       }
-      let state = await Task.detached(priority: .utility) { PrinterService.probe(selected) }.value
+      let (state, profile) = await Task.detached(priority: .utility) {
+        PrinterService.inspect(selected)
+      }.value
       guard request == generation, selected.id == queue else { return }
       deviceState = state
       refreshing = false
+      if automatic && (busy || confirm || back != nil) { return }
+      if !automatic || capabilities != profile { installCapabilities(profile) }
     }
   }
   @Published var engine =
@@ -203,7 +250,7 @@ enum Spool {
       counts: counts, options: o, copies: copies, current: selected, reverse: reverse,
       selection: chosen)
   }
-  var selection: String { presets.first { $0.settings == o }?.name ?? "" }
+  var selection: String { presets.first { capabilities.adjusted($0.settings) == o }?.name ?? "" }
   var summary: String {
     if let chosen {
       return tr(
@@ -239,6 +286,8 @@ enum Spool {
         UserDefaults.standard.set(queue, forKey: "printQueue")
         report = ""
         refreshPrinters()
+      } else if printer != nil {
+        applySettings(o)
       }
     } else {
       quick = false
@@ -464,7 +513,7 @@ enum Spool {
     panel.allowedContentTypes = [.pdf]
     panel.nameFieldStringValue = "TankPrint.pdf"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    let output = only ? plan.fronts : faces
+    let output = only ? plan.faces : faces
     let sources = docs
     let options = o
     busy = true
@@ -595,9 +644,9 @@ enum Spool {
     }
     busy = true
     let job = plan
-    let request = Submission(queue: queue, options: o, copies: job.copies)
+    let request = submission
     let sources = docs
-    let pass: TrackedJob.Pass = job.backs.isEmpty ? .single : .fronts
+    let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.backs.isEmpty ? .single : .fronts)
     let id = UUID()
     preparationID = id
     progress = 0

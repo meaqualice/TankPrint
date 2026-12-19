@@ -220,8 +220,9 @@ struct StudioView: View {
           : (s.pageMode == .ranges ? tr("Page range: %@\n", s.rangeText) : ""))
           + tr(
             "%@ · %@ per side\n%@ · %@ · %@\n%@ · %@\n", s.summary, s.o.up,
-            Options.papers[s.o.paper], Options.colors[s.o.color], Options.duplex[s.o.duplex],
+            s.o.selectedPaper.label, Options.colors[s.o.color], Options.duplex[s.o.duplex],
             s.queue, s.deviceState.label)
+          + (s.adjustment.isEmpty ? "" : s.adjustment + "\n")
           + (s.deviceState == .unreachable
             ? tr("The printer is unreachable. The job may stay in the queue.\n") : "")
           + (s.plan.backs.isEmpty
@@ -309,11 +310,68 @@ struct StudioView: View {
       return !urls.isEmpty
     }
   }
-  func pick(_ text: String, _ key: WritableKeyPath<Options, Int>, _ labels: [String]) -> some View {
+  func pick(
+    _ text: String, _ key: WritableKeyPath<Options, Int>, _ labels: [String],
+    choices: [Int]? = nil
+  ) -> some View {
     Picker(text, selection: $s.o[dynamicMember: key]) {
-      ForEach(labels.indices, id: \.self) { i in Text(labels[i]).tag(i) }
+      ForEach(choices ?? Array(labels.indices), id: \.self) { i in Text(labels[i]).tag(i) }
     }
   }
+  @ViewBuilder func keywordPicker(
+    _ title: String, _ key: WritableKeyPath<Options, String?>, _ choices: [String]
+  ) -> some View {
+    if !choices.isEmpty {
+      Picker(
+        title,
+        selection: Binding(
+          get: { s.o[keyPath: key] ?? "" },
+          set: { value in
+            s.o[keyPath: key] = value.isEmpty && key != \.mediaType ? nil : value
+          })
+      ) {
+        Text(tr("Printer default")).tag("")
+        ForEach(choices, id: \.self) { keyword in
+          Text(PrinterCapabilities.mediaLabel(keyword)).tag(keyword)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder var paperControls: some View {
+    let caps = s.capabilities
+    Picker(
+      tr("Paper size"),
+      selection: Binding(
+        get: { s.o.selectedPaper.id },
+        set: { id in
+          if let selected = caps.paperChoices.first(where: { $0.id == id }) { s.o.stock = selected }
+        })
+    ) {
+      ForEach(caps.paperChoices) { paper in Text(paper.label).tag(paper.id) }
+    }
+    keywordPicker(tr("Media"), \.mediaType, caps.media)
+    keywordPicker(tr("Paper source"), \.feed, caps.sources)
+    pick(
+      caps.quality.isEmpty ? tr("Rendering quality") : tr("Quality"), \.quality, Options.quality,
+      choices: caps.qualityChoices)
+    pick(tr("Color"), \.color, Options.colors, choices: caps.colorChoices)
+    if [1, 2, 3, 4].contains(s.o.color) {
+      Text(tr("Grayscale output does not guarantee black ink alone.")).font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  var capabilitySummary: String {
+    let c = s.capabilities
+    if s.readingCapabilities { return tr("Reading printer capabilities…") }
+    if !c.fromQueue && !c.fromDevice {
+      return tr("Capabilities unavailable. Using basic settings.")
+    }
+    let origin = c.fromQueue ? (c.fromDevice ? "CUPS + IPP" : "CUPS") : "IPP"
+    return tr("%@ · Paper sizes: %@ · Media types: %@", origin, c.papers.count, c.media.count)
+  }
+
   var statusColor: Color {
     switch s.deviceState {
     case .ready, .printing: return .green
@@ -343,6 +401,10 @@ struct StudioView: View {
     }
     .disabled(s.printers.isEmpty)
     .help(s.queue)
+    if s.printer != nil {
+      Text(capabilitySummary).font(.caption).foregroundStyle(.secondary)
+      if !s.adjustment.isEmpty { Text(s.adjustment).font(.caption).foregroundStyle(.orange) }
+    }
     HStack(spacing: 6) {
       Circle().fill(statusColor).frame(width: 8, height: 8)
       if let p = s.printer {
@@ -373,14 +435,14 @@ struct StudioView: View {
             get: { s.selection },
             set: { n in
               if let p = s.presets.first(where: { $0.name == n }) {
-                s.o = p.settings
+                s.applySettings(p.settings)
               }
             })
         ) {
           if s.selection == "" { Text(tr("Custom")).tag("") }
           ForEach(s.presets) { p in Text(p.displayName).tag(p.name) }
         }
-        Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...99)
+        Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...s.capabilities.maxCopies)
         Picker(tr("Pages"), selection: $s.pageMode) {
           Text(tr("All files")).tag(PageMode.all)
           Text(tr("Single page")).tag(PageMode.single)
@@ -399,21 +461,23 @@ struct StudioView: View {
         }
       }
       Section {
-        pick(tr("Paper size"), \.paper, Options.papers)
-        pick(tr("Media"), \.medium, Options.media)
-        pick(tr("Quality"), \.quality, Options.quality)
-        pick(tr("Color"), \.color, Options.colors)
-        if [1, 2].contains(s.o.color) {
-          Text(tr("Monochrome requested. Black ink alone is not guaranteed.")).font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      }
+        paperControls
+      }.disabled(s.readingCapabilities)
       Section {
         Picker(tr("Orientation"), selection: $s.o.landscape) {
           Text(tr("Portrait")).tag(false)
           Text(tr("Landscape")).tag(true)
         }
-        pick(tr("Sides"), \.duplex, Options.duplex)
+        pick(tr("Sides"), \.duplex, Options.duplex, choices: s.capabilities.duplexChoices)
+          .disabled(s.readingCapabilities)
+        if s.o.automatic {
+          Text(
+            tr(
+              "The printer flips sheets. Odd-length documents are padded to start the next file on a new sheet."
+            )
+          )
+          .font(.caption).foregroundStyle(.secondary)
+        }
       }
       Section {
         DisclosureGroup(tr("Advanced"), isExpanded: $s.advanced) {
@@ -431,15 +495,19 @@ struct StudioView: View {
               Text(tr("Fill cell")).tag(2)
             }
           }
-          pick(tr("Resolution"), \.resolution, [tr("Auto"), "300 dpi", "600 dpi", "1200 dpi"])
-          pick(
-            tr("Optimize for"), \.optimize,
-            [tr("Auto"), tr("Text"), tr("Graphics"), tr("Text and graphics"), tr("Photo")])
-          pick(tr("Rendering intent"), \.intent, [tr("Auto"), tr("Perceptual")])
-          Toggle(tr("Show layout guides"), isOn: $s.boundary)
-          if s.o.resolution == 3 {
-            Text(tr("1200 dpi is a request. The preferred URF input is 600 dpi.")).font(.caption)
+          keywordPicker(tr("Resolution"), \.dpi, s.capabilities.resolutions)
+          if s.capabilities.optimizeChoices.count > 1 {
+            pick(
+              tr("Optimize for"), \.optimize,
+              [tr("Auto"), tr("Text"), tr("Graphics"), tr("Text and graphics"), tr("Photo")],
+              choices: s.capabilities.optimizeChoices)
           }
+          if s.capabilities.intentChoices.count > 1 {
+            pick(
+              tr("Rendering intent"), \.intent, [tr("Auto"), tr("Perceptual")],
+              choices: s.capabilities.intentChoices)
+          }
+          Toggle(tr("Show layout guides"), isOn: $s.boundary)
         }
       }
       HStack {
@@ -449,7 +517,7 @@ struct StudioView: View {
         }
         Spacer()
         Button(tr("Restore Defaults")) {
-          s.o = s.presets.first { $0.name == s.defaultName }?.settings ?? Options()
+          s.applySettings(s.presets.first { $0.name == s.defaultName }?.settings ?? Options())
         }
       }
     }.formStyle(.grouped)
@@ -545,7 +613,7 @@ struct StudioView: View {
               }
             }
             Button(tr("Apply")) {
-              s.o = p.settings
+              s.applySettings(p.settings)
               s.tab = 0
             }
           }.padding(6)
@@ -601,15 +669,17 @@ struct StudioView: View {
                     ([
                       "TankPrint 0.5.1", s.printerTitle, s.queue, s.deviceState.label,
                       "N-up: \(s.o.up)",
-                    ] + s.o.arguments)
+                    ] + s.submission.arguments)
                     .joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8)
                 }
               }
             }
           }
           Section(tr("Requested CUPS options · Device behavior unverified")) {
-            Text(s.o.arguments.joined(separator: "\n")).font(.system(.body, design: .monospaced))
-              .textSelection(.enabled)
+            Text(s.submission.arguments.joined(separator: "\n")).font(
+              .system(.body, design: .monospaced)
+            )
+            .textSelection(.enabled)
           }
         }
       }.formStyle(.grouped)

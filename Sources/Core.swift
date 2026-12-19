@@ -7,13 +7,48 @@ struct Problem: LocalizedError {
   var errorDescription: String? { message }
 }
 
-struct Options: Codable, Hashable {
-  static var papers: [String] { ["A4", tr("A4 Borderless"), "A5", "10 × 15 cm"] }
-  static var media: [String] {
-    [
-      tr("Plain paper"), tr("Lightweight paper"), tr("Glossy photo paper"),
-      tr("HP specialty glossy"), tr("HP specialty matte"),
+// IPP media dimensions and margins use hundredths of a millimetre.
+struct Paper: Codable, Hashable, Identifiable {
+  let id: String
+  let width: Int
+  let height: Int
+  var margins: Margins? = nil
+  struct Margins: Codable, Hashable {
+    let left, bottom, right, top: Int
+    var borderless: Bool { left == 0 && bottom == 0 && right == 0 && top == 0 }
+  }
+  var valid: Bool {
+    guard (1000...200000).contains(width), (1000...200000).contains(height),
+      !id.isEmpty, id.utf8.count <= 255
+    else { return false }
+    guard let m = margins else { return true }
+    return [m.left, m.bottom, m.right, m.top].allSatisfy { (0...200000).contains($0) }
+      && m.left + m.right + 500 <= width && m.bottom + m.top + 500 <= height
+  }
+  var borderless: Bool { margins?.borderless ?? id.lowercased().contains("fullbleed") }
+  var label: String {
+    let mm = String(format: "%g × %g mm", Double(width) / 100, Double(height) / 100)
+    let known = [
+      "21000x29700": "A4", "29700x42000": "A3", "14800x21000": "A5",
+      "10500x14800": "A6", "21590x27940": "Letter", "21590x35560": "Legal", "18200x25700": "B5",
     ]
+    let base = known["\(width)x\(height)"] ?? mm
+    return borderless ? tr("%@ Borderless", base) : base
+  }
+  static let a4 = Paper(id: "iso_a4_210x297mm", width: 21000, height: 29700)
+  static let legacy: [Paper] = [
+    .a4,
+    Paper(
+      id: "A4.Fullbleed", width: 21000, height: 29700,
+      margins: .init(left: 0, bottom: 0, right: 0, top: 0)),
+    Paper(id: "iso_a5_148x210mm", width: 14800, height: 21000),
+    Paper(id: "om_small-photo_100x150mm", width: 10000, height: 15000),
+  ]
+}
+
+struct Options: Codable, Hashable {
+  static var media: [String] {
+    [tr("Plain paper"), tr("Lightweight paper"), tr("Glossy photo paper")]
   }
   static var colors: [String] {
     [
@@ -23,25 +58,50 @@ struct Options: Codable, Hashable {
   }
   static var quality: [String] { [tr("Draft"), tr("Normal"), tr("High")] }
   static var duplex: [String] {
-    [tr("One-sided"), tr("Manual · Long edge"), tr("Manual · Short edge")]
+    [
+      tr("One-sided"), tr("Manual · Long edge"), tr("Manual · Short edge"),
+      tr("Automatic · Long edge"), tr("Automatic · Short edge"),
+    ]
   }
   static let per = [1, 2, 4, 8, 16]
   var paper = 0, medium = 0, color = 1, quality = 1, duplex = 0, up = 1
   var landscape = false, fit = 0, resolution = 0, optimize = 0, intent = 0
+  // Keep legacy indices decodable. New selections persist stable IPP keywords.
+  var stock: Paper?
+  var mediaType: String?
+  var dpi: String?
+  var feed: String?
+  var selectedPaper: Paper { stock ?? Paper.legacy[paper] }
+  var automatic: Bool { duplex == 3 || duplex == 4 }
+  var sides: String {
+    duplex == 3 ? "two-sided-long-edge" : duplex == 4 ? "two-sided-short-edge" : "one-sided"
+  }
   var valid: Bool {
-    [4, 5, 6, 3, 3, 3, 4, 5, 2].enumerated().allSatisfy { i, n in
-      (0..<n).contains(
-        [paper, medium, color, quality, duplex, fit, resolution, optimize, intent][i])
-    } && Self.per.contains(up)
+    (stock?.valid ?? true)
+      && [4, 5, 6, 3, 5, 3, 4, 5, 2].enumerated().allSatisfy { i, n in
+        (0..<n).contains(
+          [paper, medium, color, quality, duplex, fit, resolution, optimize, intent][i])
+      } && Self.per.contains(up)
   }
   var size: CGSize {
-    let mm = [(210.0, 297.0), (210, 297), (148, 210), (100, 150)][paper]
+    let sheet = selectedPaper
     return CGSize(
-      width: (landscape ? mm.1 : mm.0) * 72 / 25.4, height: (landscape ? mm.0 : mm.1) * 72 / 25.4)
+      width: CGFloat(landscape ? sheet.height : sheet.width) * 72 / 2540,
+      height: CGFloat(landscape ? sheet.width : sheet.height) * 72 / 2540)
   }
   var area: CGRect {
-    let m: CGFloat = paper == 1 ? 0 : 15
-    return CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m)
+    let box = CGRect(origin: .zero, size: size)
+    guard let m = selectedPaper.margins else {
+      let inset = selectedPaper.borderless ? 0 : min(15, min(size.width, size.height) / 4)
+      return box.insetBy(dx: inset, dy: inset)
+    }
+    let unit: CGFloat = 72 / 2540
+    let left = landscape ? m.bottom : m.left
+    let bottom = landscape ? m.right : m.bottom
+    return CGRect(
+      x: CGFloat(left) * unit, y: CGFloat(bottom) * unit,
+      width: size.width - CGFloat(landscape ? m.bottom + m.top : m.left + m.right) * unit,
+      height: size.height - CGFloat(landscape ? m.left + m.right : m.bottom + m.top) * unit)
   }
   var slots: [CGRect] {
     let short = up >= 16 ? 4 : up >= 4 ? 2 : 1
@@ -57,31 +117,7 @@ struct Options: Codable, Hashable {
       .insetBy(dx: up == 1 ? 0 : 2, dy: up == 1 ? 0 : 2)
     }
   }
-  var arguments: [String] {
-    let gray = [1, 2, 4].contains(color)
-    var a = [
-      "sides=one-sided", "number-up=1", "outputorder=normal", "print-scaling=none",
-      "PageSize=" + ["A4", "A4.Fullbleed", "A5", "100x150mm"][paper],
-      "MediaType="
-        + [
-          "stationery", "stationery-lightweight", "photographic-glossy", "com.hp.specialty-glossy",
-          "com.hp.specialty-matte",
-        ][medium],
-      "ColorModel=" + (gray ? "Gray" : "RGB"),
-      "cupsPrintQuality=" + ["Draft", "Normal", "High"][quality],
-      "print-quality=\(quality+3)",
-      "print-color-mode="
-        + ["color", "monochrome", "monochrome", "process-monochrome", "auto-monochrome", "auto"][
-          color],
-      "print-content-optimize="
-        + ["auto", "text", "graphics", "text-and-graphics", "photo"][optimize],
-      "print-rendering-intent=" + ["auto", "perceptual"][intent],
-    ]
-    if resolution > 0 {
-      a.append("printer-resolution=" + ["", "300dpi", "600dpi", "1200dpi"][resolution])
-    }
-    return a
-  }
+
 }
 
 struct Preset: Codable, Identifiable, Equatable {
@@ -150,12 +186,14 @@ struct Face {
 struct Plan {
   var faces = [Face](), fronts = [Face](), backs = [Face]()
   let copies: Int
-  var sheets: Int { fronts.count * copies }
+  let automatic: Bool
+  var sheets: Int { (automatic ? fronts.count / 2 : fronts.count) * copies }
   init(
     counts: [Int], options o: Options, copies: Int = 1, current: (Int, Int)? = nil,
     reverse: Bool = true, selection: IndexSet? = nil
   ) {
     // Never combine different documents or copies on one physical sheet.
+    automatic = o.automatic
     var pairs = [(Face, Face)]()
     var offset = 0
     for d in counts.indices {
@@ -183,6 +221,11 @@ struct Plan {
     }
     // Both passes use the same number of collated copies. Each copy has its own trailing blank.
     self.copies = copies
+    if automatic {
+      // Keep pairs in reading order. The duplexer handles rotation and feed order.
+      fronts = pairs.flatMap { [$0.0, $0.1] }
+      return
+    }
     fronts = pairs.map { $0.0 }
     backs = pairs.map { $0.1 }
     if backs.allSatisfy({ $0.pages.isEmpty }) { backs = [] }

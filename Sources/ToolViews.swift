@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PrintReview: View {
   @ObservedObject var s: Studio
+  @State private var checked: ReviewSnapshot?
+  @State private var original: ReviewInputs?
   @State private var report: Preflight?
   @State private var acknowledged = false
   var body: some View {
@@ -18,7 +20,7 @@ struct PrintReview: View {
           tr("%@ per side", s.o.up),
         ].joined(separator: " · "))
       Divider()
-      if let report {
+      if let report, let checked, checked.inputs == s.reviewInputs {
         ScrollView {
           VStack(alignment: .leading, spacing: 10) {
             ForEach(report.errors.indices, id: \.self) { i in
@@ -28,7 +30,11 @@ struct PrintReview: View {
               Label(report.warnings[i], systemImage: "exclamationmark.triangle").foregroundStyle(
                 .orange)
             }
-            if !s.plan.backs.isEmpty, let profile = s.calibration { FeedGuide(profile: profile) }
+            if !checked.plan.backs.isEmpty {
+              if let profile = checked.inputs.job.feedProfile { FeedGuide(profile: profile) }
+              Text(checked.inputs.reverse ? tr("Reverse back order") : tr("Normal back order"))
+              if checked.plan.backs.first?.rotate == true { Text(tr("Rotate backs 180°")) }
+            }
             Text(tr("Original pages by file")).font(.headline)
             ForEach(report.files.indices, id: \.self) { i in
               Text(report.files[i]).textSelection(.enabled)
@@ -46,30 +52,26 @@ struct PrintReview: View {
         Spacer()
         Button(tr("Cancel")) { s.confirm = false }.keyboardShortcut(.cancelAction)
         Button(tr("Print")) {
+          guard let checked else { return }
           s.confirm = false
-          s.printJob()
+          s.printReviewed(checked)
         }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
           .disabled(
-            !s.canSubmit || report?.errors.isEmpty != true
+            checked?.inputs != s.reviewInputs || !s.canSubmit || report?.errors.isEmpty != true
               || (report?.warnings.isEmpty != true && !acknowledged))
       }
     }.padding(22).frame(width: 560, height: 490)
-      .task(id: [s.deviceState.label, s.printer?.queueStatus ?? "", s.printer?.reasons ?? ""]) {
+      .task(id: s.reviewInputs) {
         acknowledged = false
         report = nil
-        let plan = s.plan
-        let docs = s.docs
-        let job = s.submission
-        let printer = s.printer
-        let state = s.deviceState
-        let adjustment = s.adjustment
-        let rangeError = s.rangeError
-        let checked = await Task.detached(priority: .userInitiated) {
-          Preflight(
-            plan: plan, docs: docs, job: job, printer: printer, state: state,
-            adjustment: adjustment, rangeError: rangeError)
-        }.value
-        if !Task.isCancelled { report = checked }
+        checked = nil
+        let snapshot = s.reviewSnapshot()
+        if original == nil { original = snapshot.inputs }
+        var result = await Task.detached(priority: .userInitiated) { snapshot.check() }.value
+        guard !Task.isCancelled, snapshot.inputs == s.reviewInputs else { return }
+        if let original { result.warnings += snapshot.inputs.changes(from: original) }
+        checked = snapshot
+        report = result
       }
   }
 }

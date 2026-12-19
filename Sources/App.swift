@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 final class FormState: ObservableObject {
   @Published var retry: TrackedJob?
   @Published var stopping = false
-  @Published var verifyFronts = false
+  @Published var verifyFronts: UUID?
 }
 struct StudioView: View {
   @ObservedObject var s: Studio
@@ -80,7 +80,27 @@ struct StudioView: View {
       } else {
         HStack {
           if s.busy { ProgressView().controlSize(.small) }
-          if let front = s.frontJob {
+          if s.backConflict || s.backJob != nil {
+            VStack(alignment: .leading) {
+              if let job = s.backJob {
+                Text(job.queue + " · " + job.status).font(.headline)
+                jobFeedback(job)
+              }
+              if s.backConflict {
+                Text(
+                  tr(
+                    "Front status changed after back submission began. Check both jobs and the output."
+                  )
+                )
+                .foregroundStyle(.orange)
+              }
+              Text(tr("Discarding local recovery does not cancel a queued job.")).font(.caption)
+            }
+            Spacer()
+            if let job = s.backJob { controls(job) }
+            Button(tr("Refresh Queue")) { Task { await s.refreshJobs(manual: true) } }
+            Button(tr("Discard")) { form.stopping = true }
+          } else if let front = s.frontJob {
             VStack(alignment: .leading) {
               Text(front.queue + " · " + front.status).font(.headline)
               jobFeedback(front)
@@ -104,7 +124,7 @@ struct StudioView: View {
             controls(front)
             Button(tr("Skip Backs")) { form.stopping = true }
             Button(tr("Print Backs")) {
-              form.verifyFronts = true
+              form.verifyFronts = front.id
             }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
           } else {
             Text(s.note).foregroundStyle(.secondary).lineLimit(2)
@@ -141,6 +161,7 @@ struct StudioView: View {
     .task {
       while !Task.isCancelled {
         await s.refreshJobs()
+        if s.peer?.backJobID != nil { await s.peer?.refreshJobs() }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       }
     }
@@ -183,7 +204,7 @@ struct StudioView: View {
             workspace.openQuick()
             openWindow(id: "quick")
           }
-        }.disabled(s.busy || s.back != nil)
+        }.disabled(s.busy || (s.quick && !s.independent && s.back != nil))
       }
     }
     .sheet(isPresented: $s.showFiles) { fileList }
@@ -210,16 +231,25 @@ struct StudioView: View {
         job.queue + " · " + job.status + "\n"
           + tr("Check the output first. This reprints the entire pass."))
     }
-    .alert(tr("Did all front sides print?"), isPresented: $form.verifyFronts) {
+    .alert(
+      tr("Did all front sides print?"),
+      isPresented: Binding(
+        get: { form.verifyFronts != nil }, set: { if !$0 { form.verifyFronts = nil } }),
+      presenting: form.verifyFronts
+    ) { id in
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Print Backs")) { s.printJob(verified: true) }
-    } message: {
+      Button(tr("Print Backs")) {
+        if s.frontJob?.id == id { s.printJob(verified: true) }
+      }
+    } message: { _ in
       Text(
         tr(
           "Queue: %@ · Copies: %@. Check every front, reload the stack and confirm no backs have been sent.",
           s.back?.request.queue ?? "", s.back?.request.copies ?? 0))
     }
-    .alert(tr("Discard the unprinted backs?"), isPresented: $form.stopping) {
+    .alert(
+      tr("Discard local recovery? This does not cancel queued jobs."), isPresented: $form.stopping
+    ) {
       Button(tr("Discard"), role: .destructive) {
         s.discardBack()
       }
@@ -569,9 +599,11 @@ struct StudioView: View {
       ForEach(job.state.actions, id: \.self) { action in
         Button(action.label) { s.control(action, job.id) }
       }
-      if job.canRetry {
+      if job.canRetry && !s.backConflict {
         Button(tr("Retry")) { form.retry = job }
-        Button(tr("Discard")) { s.forgetRetry(job.id) }
+        if job.id != s.backJobID {
+          Button(tr("Discard")) { s.forgetRetry(job.id) }
+        }
       }
     }.controlSize(.small)
   }

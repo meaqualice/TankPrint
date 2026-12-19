@@ -356,3 +356,16 @@
 "Could not check for updates. Try again later." = "无法检查更新，请稍后重试。";
 "Open GitHub Releases" = "打开 GitHub 发布页";
 "Checks GitHub only when requested. Download and install updates manually." = "仅在点击检查时访问 GitHub。更新需要手动下载和安装。";
+"Duplex calibration changed. Check the back order and rotation." = "双面校准已变更，请核对背面顺序和旋转方向。";
+"Printer status or capabilities changed. Check the queue and paper." = "打印机状态或能力已变更，请核对队列和纸张。";
+"Files, pages or print settings changed. Review the updated plan." = "文档、页码或打印设置已变更，请重新核对打印计划。";
+"The print plan changed. Review it again before printing." = "打印计划已变更，请重新核对后再打印。";
+"Reverse back order" = "背面逆序";
+"Normal back order" = "背面正序";
+"Rotate backs 180°" = "背面旋转 180°";
+"The other window is using %@. Finish or discard that job first." = "另一窗口正在使用队列 %@。请先完成或放弃该任务。";
+"Front status changed after back submission began. Check both jobs and the output." = "背面开始提交后，正面状态发生变化。请核对两趟作业和实际出纸。";
+"Saved backs are damaged or from an older version. Check the queue before discarding." = "保存的背面已损坏或来自旧版本。请核对队列后再放弃。";
+"Local recovery discarded. Check the queue." = "已放弃本地恢复记录，请核对队列。";
+"Discarding local recovery does not cancel a queued job." = "放弃本地恢复记录不会取消已提交的作业。";
+"Discard local recovery? This does not cancel queued jobs." = "放弃本地恢复记录？这不会取消已提交的作业。";

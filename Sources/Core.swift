@@ -273,6 +273,18 @@ struct Plan {
   var faces = [Face](), fronts = [Face](), backs = [Face]()
   let copies: Int
   let automatic: Bool
+  // Previews follow reading order, with the same back transform as the spool file.
+  // Keep faces untouched for reading-order PDF export.
+  var previewFaces: [Face] {
+    guard backs.first?.rotate == true else { return faces }
+    var previous: Int?
+    var isBack = false
+    return faces.map { face in
+      isBack = previous == face.doc && !isBack
+      previous = face.doc
+      return isBack ? Face(face.doc, cells: face.cells, rotate: true) : face
+    }
+  }
   var sheets: Int { (automatic ? fronts.count / 2 : fronts.count) * copies }
   init(
     counts: [Int], options o: Options, copies: Int = 1, current: (Int, Int)? = nil,
@@ -452,7 +464,9 @@ enum Renderer {
     c.setFillColor(gray: 1, alpha: 1)
     c.fill(CGRect(origin: .zero, size: o.size))
     if face.rotate {
-      c.translateBy(x: o.size.width, y: o.size.height)
+      // Rotate within the printable layout (including the centred booklet fold).
+      // A sheet-centred turn would swap asymmetric hardware margins.
+      c.translateBy(x: 2 * o.area.midX, y: 2 * o.area.midY)
       c.rotate(by: .pi)
     }
     let source = docs[face.doc]

@@ -131,13 +131,15 @@ import PDFKit
   trial.docs = [chart]
   trial.copies = 7
   trial.startTrial()
-  while trial.busy { try await Task.sleep(for: .milliseconds(10)) }
+  try await idle(trial)
   precondition(trial.back?.request.calibrationTrial == true && trial.docs.first?.id == chart.id)
   trial.applyJobStates([printer.id: [101: .completed]], to: Set(trial.history.map(\.id)))
   trial.printJob(verified: true)
-  while trial.busy { try await Task.sleep(for: .milliseconds(10)) }
+  try await idle(trial)
   precondition(
-    trial.copies == 7 && trial.showCalibration && trial.trialQueue == printer.id && !store.exists)
+    trial.copies == 7 && trial.showCalibration && trial.trialQueue == printer.id && store.exists)
+  trial.applyJobStates([printer.id: [102: .completed]], to: [trial.history[0].id])
+  precondition(!store.exists)
   print("PASS 双面校准样稿、队列隔离、翻转补偿、奇数面补白与多份")
   let report = InkExperiment.report(printer, request) { _, _ in "successful-ok" }
   precondition(report.contains("1200dpi") && report.contains("monochrome"))

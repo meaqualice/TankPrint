@@ -356,3 +356,16 @@
 "Could not check for updates. Try again later." = "Could not check for updates. Try again later.";
 "Open GitHub Releases" = "Open GitHub Releases";
 "Checks GitHub only when requested. Download and install updates manually." = "Checks GitHub only when requested. Download and install updates manually.";
+"Duplex calibration changed. Check the back order and rotation." = "Duplex calibration changed. Check the back order and rotation.";
+"Printer status or capabilities changed. Check the queue and paper." = "Printer status or capabilities changed. Check the queue and paper.";
+"Files, pages or print settings changed. Review the updated plan." = "Files, pages or print settings changed. Review the updated plan.";
+"The print plan changed. Review it again before printing." = "The print plan changed. Review it again before printing.";
+"Reverse back order" = "Reverse back order";
+"Normal back order" = "Normal back order";
+"Rotate backs 180°" = "Rotate backs 180°";
+"The other window is using %@. Finish or discard that job first." = "The other window is using %@. Finish or discard that job first.";
+"Front status changed after back submission began. Check both jobs and the output." = "Front status changed after back submission began. Check both jobs and the output.";
+"Saved backs are damaged or from an older version. Check the queue before discarding." = "Saved backs are damaged or from an older version. Check the queue before discarding.";
+"Local recovery discarded. Check the queue." = "Local recovery discarded. Check the queue.";
+"Discarding local recovery does not cancel a queued job." = "Discarding local recovery does not cancel a queued job.";
+"Discard local recovery? This does not cancel queued jobs." = "Discard local recovery? This does not cancel queued jobs.";

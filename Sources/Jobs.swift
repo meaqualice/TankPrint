@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 final class PrintFiles {
@@ -12,9 +13,32 @@ final class PrintFiles {
   deinit { try? FileManager.default.removeItem(at: folder) }
 }
 
+// The last cancellation point is on the worker, immediately before invoking
+// the synchronous sender. Never hold this lock over I/O.
+final class BackDispatch: @unchecked Sendable {
+  private let lock = NSLock()
+  private enum Phase { case waiting, canceled, sending }
+  private var phase = Phase.waiting
+  func begin() -> Bool {
+    lock.withLock {
+      guard phase == .waiting else { return false }
+      phase = .sending
+      return true
+    }
+  }
+  func cancelBeforeSend() -> Bool {
+    lock.withLock {
+      if phase == .sending { return false }
+      phase = .canceled
+      return true
+    }
+  }
+}
+
 struct PendingBack {
   let files: PrintFiles
   let frontID: UUID
+  var taskID = UUID()
   let request: Submission
 }
 
@@ -26,7 +50,7 @@ struct QueueUnavailable: LocalizedError {
   }
 }
 
-struct Submission: Codable {
+struct Submission: Codable, Equatable {
   let queue: String
   let options: Options
   let copies: Int
@@ -164,8 +188,28 @@ struct TrackedJob: Identifiable {
 struct RecoveryStore {
   struct Record: Codable {
     let request: Submission
+    let version: Int
+    let taskID: UUID
+    let pages: Int
+    let digest: Data
     var front: Int32 = 0
     var sendingBack = false
+    var backNumber: Int32?
+    var conflict = false
+
+    func verify(_ file: URL) throws {
+      guard try RecoveryStore.digest(file) == digest, pages > 0,
+        let pdf = CGPDFDocument(file as CFURL), pdf.numberOfPages == pages
+      else { throw CocoaError(.fileReadCorruptFile) }
+      let size = request.options.size
+      for i in 1...pages {
+        guard let page = pdf.page(at: i) else { throw CocoaError(.fileReadCorruptFile) }
+        let box = page.getBoxRect(.mediaBox)
+        guard abs(box.width - size.width) < 0.1, abs(box.height - size.height) < 0.1,
+          box.origin == .zero, page.rotationAngle == 0
+        else { throw CocoaError(.fileReadCorruptFile) }
+      }
+    }
   }
   static let live = RecoveryStore(
     folder: FileManager.default.urls(
@@ -175,23 +219,55 @@ struct RecoveryStore {
   private var manifest: URL { folder.appendingPathComponent("job.json") }
   var exists: Bool { FileManager.default.fileExists(atPath: folder.path) }
 
-  func stage(_ files: PrintFiles, _ request: Submission) throws {
+  // A queue name from an unverified legacy record can only block a conflicting
+  // print. Never use this hint to construct a submission.
+  var queueHint: String? {
+    struct Header: Decodable {
+      struct Request: Decodable { let queue: String }
+      let request: Request
+    }
+    return try? JSONDecoder().decode(Header.self, from: Data(contentsOf: manifest)).request.queue
+  }
+
+  static func digest(_ file: URL) throws -> Data {
+    let input = try FileHandle(forReadingFrom: file)
+    defer { try? input.close() }
+    var hash = SHA256()
+    while let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty {
+      hash.update(data: block)
+    }
+    return Data(hash.finalize())
+  }
+
+  func stage(_ files: PrintFiles, _ request: Submission) throws -> Record {
     let fm = FileManager.default
     let staging = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(
       at: staging, withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
     defer { try? fm.removeItem(at: staging) }
-    try fm.copyItem(at: files.back, to: staging.appendingPathComponent("back.pdf"))
-    try RecoveryStore(folder: staging).save(Record(request: request))
+    let saved = staging.appendingPathComponent("back.pdf")
+    try fm.copyItem(at: files.back, to: saved)
+    guard let fronts = CGPDFDocument(files.front as CFURL) else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let record = Record(
+      request: request, version: 1, taskID: UUID(),
+      pages: fronts.numberOfPages, digest: try Self.digest(files.back))
+    try record.verify(saved)
+    try RecoveryStore(folder: staging).save(record)
     try fm.moveItem(at: staging, to: folder)
+    return record
   }
   func save(_ record: Record) throws {
     try JSONEncoder().encode(record).write(to: manifest, options: .atomic)
   }
   func read() throws -> Record {
     let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
-    guard record.request.options.valid, (1...99).contains(record.request.copies),
+    guard record.version == 1, record.pages > 0, record.digest.count == 32,
+      [1, 2].contains(record.request.options.duplex),
+      record.backNumber.map({ $0 > 0 && !record.sendingBack }) ?? true,
+      record.request.options.valid, (1...99).contains(record.request.copies),
       !record.request.queue.isEmpty, record.front >= 0
     else { throw CocoaError(.fileReadCorruptFile) }
     return record
@@ -200,9 +276,7 @@ struct RecoveryStore {
     let record = try read()
     let files = try PrintFiles()
     try FileManager.default.copyItem(at: folder.appendingPathComponent("back.pdf"), to: files.back)
-    guard let pdf = CGPDFDocument(files.back as CFURL), pdf.numberOfPages > 0 else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
+    try record.verify(files.back)
     return (record, files)
   }
   func clear() throws {

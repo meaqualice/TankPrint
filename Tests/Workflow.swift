@@ -35,7 +35,7 @@ private final class FakeQueue {
   }
 }
 
-@MainActor private func idle(_ studio: Studio) async throws {
+@MainActor func idle(_ studio: Studio) async throws {
   for _ in 0..<1000 {
     if !studio.busy { return }
     try await Task.sleep(for: .milliseconds(10))
@@ -105,7 +105,7 @@ private final class FakeQueue {
   uncertain.printJob(verified: true)
   uncertain.printJob(verified: true)
   try await idle(uncertain)
-  precondition(fake.sent == ["front.pdf", "back.pdf"] && !store.exists)
+  precondition(fake.sent == ["front.pdf", "back.pdf"] && store.exists)
   fake.states[2] = .aborted
   await uncertain.refreshJobs()
   let failed = uncertain.history[0].id
@@ -116,7 +116,7 @@ private final class FakeQueue {
     fake.sent == ["front.pdf", "back.pdf", "back.pdf"] && !uncertain.history[1].canRetry)
   fake.states[3] = .completed
   await uncertain.refreshJobs()
-  precondition(uncertain.history[0].retry == nil)
+  precondition(uncertain.history[0].retry == nil && !store.exists)
   print("PASS 暂停、恢复、缺纸、离线、退出恢复、背面提交不明、单独重试及防重复")
   let canceled = fake.session(store)
   canceled.docs = s.docs

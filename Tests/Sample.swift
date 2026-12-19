@@ -144,6 +144,7 @@ import PDFKit
     precondition(studio.faces.count == 16)
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
     try await checkWorkflow()
+    try await checkDuplexSafety()
     try await checkAutomaticDuplex()
     try await checkTools()
     try await checkWorkspace()

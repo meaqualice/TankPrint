@@ -13,7 +13,7 @@ struct StudioCommands: Commands {
         workspace.openQuick()
         openWindow(id: "quick")
       }
-      .disabled(!s.idle)
+      .disabled(s.busy)
     }
     CommandGroup(replacing: .saveItem) {
       Button(tr("Export PDF…")) { s.exportPDF() }.keyboardShortcut("s")
@@ -217,7 +217,8 @@ private struct ImposedNavigator: View {
             } label: {
               VStack(spacing: 3) {
                 SideThumbnail(
-                  request: PreviewRequest(s.docs[f.doc], f.cells, s.o), cache: s.previewCache)
+                  request: PreviewRequest(s.docs[f.doc], f.cells, s.o, rotate: f.rotate),
+                  cache: s.previewCache)
                 Text("\(i+1) / \(faces.count)").monospacedDigit()
                 Text(f.pages.isEmpty ? tr("Blank") : PageRanges.label(f.pages)).font(.caption)
                   .lineLimit(2)

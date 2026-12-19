@@ -6,19 +6,21 @@ struct PreviewRequest: Hashable {
     let cells: [Int?]
     var pages: [Int] { cells.compactMap { $0 } }
     let layout: Layout
+    let rotate, landscape: Bool
     let geometry: [CGFloat]
     let color, up, fit: Int
   }
   let key: Key
   let source: Source
   let options: Options
-  init(_ source: Source, _ pages: [Int?], _ options: Options) {
+  init(_ source: Source, _ pages: [Int?], _ options: Options, rotate: Bool = false) {
     self.source = source
     self.options = options
     let a = options.area
     let s = options.size
     key = Key(
-      document: source.id, cells: pages, layout: options.layout,
+      document: source.id, cells: pages, layout: options.layout, rotate: rotate,
+      landscape: options.landscape,
       geometry: [s.width, s.height, a.minX, a.minY, a.width, a.height],
       color: options.color, up: options.up, fit: options.fit)
   }
@@ -46,7 +48,8 @@ actor PreviewCache {
       return hit
     }
     let output = try Renderer.pdf(
-      [request.source], [Face(0, cells: key.cells)], request.options, preview: true)
+      [request.source], [Face(0, cells: key.cells, rotate: key.rotate)], request.options,
+      preview: true)
     renders += 1
     guard output.count <= budget else { return output }
     while order.count >= limit || bytes + output.count > budget {
@@ -77,6 +80,54 @@ struct FeedProfile: Codable, Equatable {
       "%@ · %@",
       blankFaceUp ? tr("Blank side up") : tr("Blank side down"),
       topFirst ? tr("Top edge first") : tr("Bottom edge first"))
+  }
+}
+
+struct ReviewInputs: Equatable {
+  let job: Submission
+  let documents: [UUID]
+  let counts: [Int]
+  let mode: PageMode
+  let range: String
+  let current: Int?
+  let reverse: Bool
+  let printer: Printer?
+  let revision: Int
+  let state: DeviceState
+  let adjustment: String
+  let rangeError: String?
+  let checking: Bool
+  let language: String
+
+  func changes(from old: ReviewInputs) -> [String] {
+    var changes = [String]()
+    if job.feedProfile != old.job.feedProfile || reverse != old.reverse {
+      changes.append(tr("Duplex calibration changed. Check the back order and rotation."))
+    }
+    if job.queue != old.job.queue || printer != old.printer || state != old.state
+      || job.profile != old.job.profile || revision != old.revision || checking != old.checking
+    {
+      changes.append(tr("Printer status or capabilities changed. Check the queue and paper."))
+    }
+    if documents != old.documents || counts != old.counts || mode != old.mode
+      || range != old.range || current != old.current || job.options != old.job.options
+      || job.copies != old.job.copies
+    {
+      changes.append(tr("Files, pages or print settings changed. Review the updated plan."))
+    }
+    return changes
+  }
+}
+
+struct ReviewSnapshot {
+  let inputs: ReviewInputs
+  let docs: [Source]
+  let plan: Plan
+
+  func check() -> Preflight {
+    Preflight(
+      plan: plan, docs: docs, job: inputs.job, printer: inputs.printer,
+      state: inputs.state, adjustment: inputs.adjustment, rangeError: inputs.rangeError)
   }
 }
 
@@ -129,7 +180,7 @@ struct Preflight {
     if options.selectedPaper.margins == nil {
       warnings.append(tr("Printable margins are unknown. Check the page edges."))
     }
-    let selected = Dictionary(grouping: plan.faces, by: { $0.doc })
+    let selected = Dictionary(grouping: plan.previewFaces, by: { $0.doc })
     if selected.keys.contains(where: { docs[$0].word != nil }) {
       warnings.append(tr("Check DOCX comments, revisions and page breaks in the preview."))
     }

@@ -51,7 +51,12 @@ enum Spool {
       do { latestRelease = try await Updates.latest() } catch { updateFailed = true }
     }
   }
-  @Published var printers: [Printer] = []
+  private var printerRevision = 0
+  @Published var printers: [Printer] = [] {
+    didSet {
+      if oldValue.first(where: { $0.id == queue }) != printer { printerRevision += 1 }
+    }
+  }
   @Published private(set) var queue = UserDefaults.standard.string(forKey: "printQueue") ?? ""
   @Published var deviceState: DeviceState = .checking
   @Published var refreshing = false
@@ -82,6 +87,7 @@ enum Spool {
   }
   func installCapabilities(_ profile: PrinterCapabilities) {
     readingCapabilities = false
+    if capabilities != profile { printerRevision += 1 }
     capabilities = profile
     applySettings(o)
     if copies > profile.maxCopies {
@@ -136,7 +142,7 @@ enum Spool {
       guard request == generation, selected.id == queue else { return }
       deviceState = state
       refreshing = false
-      if automatic && (busy || confirm || back != nil) { return }
+      if automatic && (busy || back != nil) { return }
       if !automatic || capabilities != profile { installCapabilities(profile) }
     }
   }
@@ -213,6 +219,36 @@ enum Spool {
   @Published var busy = false
   @Published var back: PendingBack?
   var frontJob: TrackedJob? { history.first { $0.id == back?.frontID } }
+  @Published private(set) var backJobID: UUID?
+  var backJob: TrackedJob? { history.first { $0.id == backJobID } }
+  @Published private(set) var backConflict = false
+  private var dispatching: BackDispatch?
+  private var preparingQueue: String?
+  // Canceling a retry cannot rule out delivery of a previous, unacknowledged attempt.
+  private var priorBackAttempt = false
+  private var reservedQueue: String? {
+    back?.request.queue ?? preparingQueue ?? (damagedRecovery ? recovery.queueHint : nil)
+  }
+
+  // Both windows run on the main actor. Reserve before the first suspension.
+  private func reserve(_ queue: String) -> Bool {
+    if let peer,
+      peer.reservedQueue?.caseInsensitiveCompare(queue) == .orderedSame
+        || (peer.damagedRecovery && peer.reservedQueue == nil)
+    {
+      error = tr("The other window is using %@. Finish or discard that job first.", queue)
+      return false
+    }
+    preparingQueue = queue
+    busy = true
+    return true
+  }
+
+  private func releasePreparation() {
+    preparingQueue = nil
+    busy = false
+  }
+
   private var checkingJobs = false
   func refreshJobs(manual: Bool = false) async {
     guard !checkingJobs else { return }
@@ -235,11 +271,40 @@ enum Spool {
       let job = history[i]
       history[i].update(results[job.queue]?[job.number])
     }
-    if let front = frontJob, front.state.terminal && !front.state.allowsBack {
+    guard let front = frontJob else { return }
+    if !front.state.allowsBack && ids.contains(front.id) {
+      let stopped = dispatching?.cancelBeforeSend() ?? false
+      let alreadyStarted = stopped ? priorBackAttempt : (uncertainBack || backJobID != nil)
+      if alreadyStarted && front.state != .submitted {
+        markConflict()
+      } else if front.state.terminal {
+        clearRecovery()
+        back = nil
+        uncertainBack = false
+        note = tr("Backs not sent")
+        error = tr("Front job failed or was canceled. Backs were not sent.")
+      }
+    }
+    if backConflict { return }
+    if backJob?.state == .completed {
+      if let i = history.firstIndex(where: { $0.id == front.id }) { history[i].retry = nil }
       clearRecovery()
+      backJobID = nil
       back = nil
-      note = tr("Backs not sent")
-      error = tr("Front job failed or was canceled. Backs were not sent.")
+      uncertainBack = false
+    }
+  }
+
+  private func markConflict() {
+    guard !backConflict else { return }
+    backConflict = true
+    uncertainBack = true
+    error = tr("Front status changed after back submission began. Check both jobs and the output.")
+    if let i = history.firstIndex(where: { $0.id == back?.frontID }) { history[i].retry = nil }
+    attempt {
+      var saved = try recovery.read()
+      saved.conflict = true
+      try recovery.save(saved)
     }
   }
   @Published var presets = Preset.standard {
@@ -262,7 +327,7 @@ enum Spool {
       let f = list[i]
       let cells =
         only && o.layout.mode == .repeatPage ? Array(repeating: f.cells[0], count: o.up) : f.cells
-      return PreviewRequest(docs[f.doc], cells, o)
+      return PreviewRequest(docs[f.doc], cells, o, rotate: f.rotate)
     }
   }
   private let legacyReverse: Bool
@@ -358,7 +423,10 @@ enum Spool {
       layout.layout.mode = .grid
       layout.up = 1
     }
-    return Plan(counts: counts, options: layout, selection: chosen).faces
+    let preview = Plan(
+      counts: counts, options: layout, rotateBack: calibration?.rotate ?? false,
+      selection: chosen)
+    return only ? preview.faces : preview.previewFaces
   }
   var focus: Face? {
     let f = faces
@@ -371,6 +439,27 @@ enum Spool {
       rotateBack: calibration?.rotate ?? false,
       selection: chosen)
   }
+  var reviewInputs: ReviewInputs {
+    ReviewInputs(
+      job: submission, documents: docs.map(\.id), counts: counts, mode: pageMode,
+      range: rangeText, current: only ? index : nil, reverse: reverse, printer: printer,
+      revision: printerRevision, state: deviceState, adjustment: adjustment,
+      rangeError: rangeError, checking: readingCapabilities, language: language.code)
+  }
+
+  func reviewSnapshot() -> ReviewSnapshot {
+    ReviewSnapshot(inputs: reviewInputs, docs: docs, plan: plan)
+  }
+
+  func printReviewed(_ snapshot: ReviewSnapshot) {
+    guard !busy, back == nil else { return }
+    guard snapshot.inputs == reviewInputs, canSubmit else {
+      error = tr("The print plan changed. Review it again before printing.")
+      return
+    }
+    prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
+  }
+
   var selection: String {
     if let recent = recentPresets.first(where: { capabilities.adjusted($0.settings) == o }) {
       return recent.name
@@ -663,7 +752,7 @@ enum Spool {
     panel.allowedContentTypes = [.pdf]
     panel.nameFieldStringValue = "TankPrint.pdf"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    let output = only ? plan.faces : faces
+    let output = plan.faces
     let sources = docs
     let options = o
     busy = true
@@ -703,11 +792,21 @@ enum Spool {
       var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .fronts)
       if record.front == 0 { front.state = .unknown }
       history.insert(front, at: 0)
-      back = PendingBack(files: files, frontID: front.id, request: record.request)
-      uncertainBack = record.sendingBack
+      back = PendingBack(
+        files: files, frontID: front.id, taskID: record.taskID, request: record.request)
+      backConflict = record.conflict
+      uncertainBack = record.sendingBack || backConflict
+      if let number = record.backNumber {
+        let job = TrackedJob(
+          queue: record.request.queue, number: number, pass: .backs,
+          retry: RetryData(request: record.request, files: files))
+        history.insert(job, at: 0)
+        backJobID = job.id
+      }
     } catch {
       damagedRecovery = true
-      self.error = error.localizedDescription
+      self.error = tr(
+        "Saved backs are damaged or from an older version. Check the queue before discarding.")
     }
   }
 
@@ -723,10 +822,16 @@ enum Spool {
     attempt {
       try recovery.clear()
       damagedRecovery = false
-      if let i = history.firstIndex(where: { $0.id == back?.frontID }) { history[i].retry = nil }
+      for i in history.indices where history[i].id == back?.frontID || history[i].id == backJobID {
+        history[i].retry = nil
+      }
+      note =
+        uncertainBack || backJobID != nil
+        ? tr("Local recovery discarded. Check the queue.") : tr("Backs not sent")
+      backJobID = nil
       back = nil
+      backConflict = false
       uncertainBack = false
-      note = tr("Backs not sent")
     }
   }
 
@@ -749,18 +854,23 @@ enum Spool {
     guard !busy, let i = history.firstIndex(where: { $0.id == id }), history[i].canRetry else {
       return
     }
-    history[i].retry = nil
+    if id == backJobID { discardBack() } else { history[i].retry = nil }
   }
 
   func retry(_ id: UUID) {
-    guard !busy, !damagedRecovery, back == nil,
+    guard !busy, !damagedRecovery, !backConflict, back == nil || id == backJobID,
       let index = history.firstIndex(where: { $0.id == id }),
       history[index].canRetry, let saved = history[index].retry
     else { return }
     let pass = history[index].pass
-    busy = true
+    if pass == .backs {
+      guard id == backJobID, let pending = back else { return }
+      sendBack(pending, retrying: id)
+      return
+    }
+    guard reserve(saved.request.queue) else { return }
     Task {
-      defer { busy = false }
+      defer { releasePreparation() }
       do {
         try await submit(saved, pass: pass)
         if let i = history.firstIndex(where: { $0.id == id }) { history[i].retry = nil }
@@ -775,16 +885,10 @@ enum Spool {
   }
 
   func printJob(verified: Bool = false) {
-    guard !busy else { return }
+    guard !busy, !damagedRecovery else { return }
     if let pending = back {
-      guard verified, frontJob?.state.allowsBack == true else { return }
-      busy = true
-      Task {
-        defer { busy = false }
-        do {
-          try await submit(RetryData(request: pending.request, files: pending.files), pass: .backs)
-        } catch { self.error = error.localizedDescription }
-      }
+      guard verified, backJobID == nil, frontJob?.state.allowsBack == true else { return }
+      sendBack(pending)
       return
     }
     guard !verified else { return }
@@ -792,11 +896,11 @@ enum Spool {
       error = tr("Select an available print queue first.")
       return
     }
-    prepare(plan, submission, docs)
+    printReviewed(reviewSnapshot())
   }
 
   private func prepare(_ job: Plan, _ request: Submission, _ sources: [Source]) {
-    busy = true
+    guard reserve(request.queue) else { return }
     let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.backs.isEmpty ? .single : .fronts)
     let id = UUID()
     preparationID = id
@@ -823,7 +927,7 @@ enum Spool {
     preparation = worker
     Task {
       defer {
-        busy = false
+        releasePreparation()
         preparation = nil
         preparationID = nil
       }
@@ -844,25 +948,19 @@ enum Spool {
   }
 
   private func submit(_ data: RetryData, pass: TrackedJob.Pass) async throws {
+    precondition(pass != .backs)
     let request = data.request
     let files = data.files
     let send = sendFile
     let store = recovery
-    let pending = pass == .backs && back != nil
     note = tr("Submitting to CUPS…")
+    var staged: RecoveryStore.Record?
     if pass == .fronts {
-      try await Task.detached { try store.stage(files, request) }.value
-    } else if pending {
-      var record = try store.read()
-      record.sendingBack = true
-      try store.save(record)
-      uncertainBack = true
+      staged = try await Task.detached { try store.stage(files, request) }.value
     }
     let number: Int32
     do {
-      number = try await Task.detached {
-        try send(request, pass == .backs ? files.back : files.front)
-      }.value
+      number = try await Task.detached { try send(request, files.front) }.value
     } catch {
       if pass == .fronts {
         if error is QueueUnavailable { clearRecovery() } else { restoreBack() }
@@ -870,22 +968,121 @@ enum Spool {
       note = tr("Submission failed. Check the print queue before retrying.")
       throw error
     }
-    let record = TrackedJob(queue: request.queue, number: number, pass: pass, retry: data)
-    history.insert(record, at: 0)
-    if pass == .fronts {
+    let job = TrackedJob(queue: request.queue, number: number, pass: pass, retry: data)
+    history.insert(job, at: 0)
+    if var record = staged {
       uncertainBack = false
-      back = PendingBack(files: files, frontID: record.id, request: request)
-      attempt { try store.save(.init(request: request, front: number)) }
-    } else if pending {
-      back = nil
-      uncertainBack = false
-      clearRecovery()
-      if request.calibrationTrial == true {
-        trialQueue = request.queue
-        showCalibration = true
+      back = PendingBack(files: files, frontID: job.id, taskID: record.taskID, request: request)
+      record.front = number
+      do { try store.save(record) } catch {
+        damagedRecovery = true
+        self.error = error.localizedDescription
       }
     }
     note = tr("Sent to print queue") + " #\(number)"
+  }
+
+  private func sendBack(_ pending: PendingBack, retrying previous: UUID? = nil) {
+    guard !backConflict else { return }
+    guard frontJob?.state.allowsBack == true else {
+      error = tr("Refresh the queue and check the job status.")
+      return
+    }
+    guard reserve(pending.request.queue) else { return }
+    priorBackAttempt = uncertainBack || backJobID != nil
+    let store = recovery
+    let send = sendFile
+    let gate = BackDispatch()
+    dispatching = gate
+    Task {
+      defer {
+        dispatching = nil
+        releasePreparation()
+      }
+      @MainActor func current() -> Bool {
+        back?.taskID == pending.taskID && back?.frontID == pending.frontID
+          && frontJob?.state.allowsBack == true && backJobID == previous && !backConflict
+      }
+      guard current() else { return }
+      let original: RecoveryStore.Record
+      do {
+        original = try await Task.detached {
+          let saved = try store.read()
+          guard saved.taskID == pending.taskID, saved.request == pending.request else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+          try saved.verify(pending.files.back)
+          return saved
+        }.value
+      } catch {
+        guard current() else { return }
+        damagedRecovery = true
+        self.error = tr(
+          "Saved backs are damaged or from an older version. Check the queue before discarding.")
+        return
+      }
+      guard current() else { return }
+      guard original.front == frontJob?.number, !original.conflict,
+        original.backNumber == backJob?.number
+      else {
+        damagedRecovery = true
+        error = tr(
+          "Saved backs are damaged or from an older version. Check the queue before discarding.")
+        return
+      }
+      var record = original
+      record.sendingBack = true
+      record.backNumber = nil
+      do {
+        try store.save(record)
+      } catch {
+        self.error = error.localizedDescription
+        return
+      }
+      uncertainBack = true
+      note = tr("Submitting to CUPS…")
+      do {
+        let number = try await Task.detached { () throws -> Int32? in
+          guard gate.begin() else { return nil }
+          return try send(pending.request, pending.files.back)
+        }.value
+        guard let number else {
+          if back != nil && !backConflict {
+            attempt { try store.save(original) }
+            uncertainBack = original.sendingBack
+            note = tr("Backs not sent")
+          }
+          return
+        }
+        let data = RetryData(request: pending.request, files: pending.files)
+        let job = TrackedJob(
+          queue: pending.request.queue, number: number, pass: .backs, retry: data)
+        history.insert(job, at: 0)
+        if let i = history.firstIndex(where: { $0.id == previous }) { history[i].retry = nil }
+        backJobID = job.id
+        record.backNumber = number
+        record.sendingBack = false
+        record.conflict = backConflict
+        do { try store.save(record) } catch {
+          self.error = error.localizedDescription
+          note = tr("Sent to print queue") + " #\(number)"
+          return
+        }
+        uncertainBack = backConflict
+        note = tr("Sent to print queue") + " #\(number)"
+        if pending.request.calibrationTrial == true && !backConflict {
+          trialQueue = pending.request.queue
+          showCalibration = true
+        }
+      } catch {
+        if let i = history.firstIndex(where: { $0.id == previous }) {
+          history[i].retry = nil
+          backJobID = nil
+        }
+        note = tr("Submission failed. Check the print queue before retrying.")
+        self.error = error.localizedDescription
+      }
+    }
   }
   func service() {
     attempt {

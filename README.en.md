@@ -2,7 +2,7 @@
 
 # TankPrint
 
-[简体中文](README.md) · **English** · [Download v0.6.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.1) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
+[简体中文](README.md) · **English** · [Download v0.6.2](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.2) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
 
 Queue PDFs, photos and Word documents, select pages across files, preview the layout and print or export a PDF. TankPrint uses your existing macOS print queues. Available features depend on the capabilities reported by CUPS and the printer.
 
@@ -15,6 +15,8 @@ The built-in sample works offline. The printer in these screenshots was unreacha
 1. Download the universal **DMG** from [GitHub Releases](https://github.com/meaqualice/TankPrint/releases/latest). Open it, drag TankPrint to Applications and eject the disk image. Alternatively, unzip the universal ZIP and move TankPrint.app to Applications. You only need one format.
 2. Open TankPrint. For DOCX files, install [Microsoft Word](https://www.microsoft.com/microsoft-365/word) or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). PDFs and images work without either converter.
 3. Choose **TankPrint → Check for Updates…** or **Settings → Software updates** to check the latest stable GitHub release. A newer version opens from a link in Settings. Finish any pending print jobs and export drafts you need to keep, then quit TankPrint before replacing the app.
+
+**Before upgrading to v0.6.2, finish pending backs with the previous version.** Older recovery files lack the new integrity checks. They are kept but cannot be printed from the new version.
 
 This build is ad hoc signed and has not been notarized by Apple. macOS may block it. You can also [build from source](#build-and-test). Both architecture slices are checked during packaging. Intel hardware and a clean installation on a fresh Mac have not been tested.
 
@@ -72,7 +74,9 @@ To add TankPrint to the macOS PDF menu, move it to its permanent location first,
 
 - Word is the default converter. Close the original in Word first. If Word export fails, you can confirm a switch to LibreOffice for that file. Inspect fonts, revisions, comments and page breaks in the preview. Legacy DOC and DOCM are unsupported.
 - Conversion runs locally. Word may request Automation access and permission for `~/Library/Caches/local.tankprint.desktop/Word`. Grant access only to that dedicated folder. Unexpected exits may leave temporary files.
-- For manual duplex, pending backs are stored separately in `Pending` and `PendingQuick` under `~/Library/Application Support/local.tankprint.desktop/`. Check the original queue and completed fronts after relaunching. Pending data is removed after submission or discard.
+- For manual duplex, pending backs are stored separately in `Pending` and `PendingQuick` under `~/Library/Application Support/local.tankprint.desktop/`. Check the original queue and completed fronts after relaunching. Recovery checks the PDF digest, page count and sheet size. TankPrint tracks the back job through completion, including after a restart. If the front status changes during submission, check both jobs and the output. Discarding local recovery does not cancel a CUPS job.
+- While manual duplex is in progress, the other window can edit, export and use another queue. It must wait before submitting to the same queue. This protection covers only these two windows and cannot prevent jobs from other apps or other queues for the same device.
+- Review the order and rotation of the backs before printing. A change to calibration, queue capabilities or settings prompts a fresh review. Rotated previews use the printable area, including on sheets with asymmetric margins.
 - Printing sends the job to the selected system queue. IPP checks may require Local Network permission. Update checks contact GitHub only on request. They send no document contents, filenames or printer details. Downloads and installation are manual.
 - Before [reporting a problem](https://github.com/meaqualice/TankPrint/issues/new/choose), remove filenames, user paths, queue names, addresses and serial numbers from screenshots and logs.
 
@@ -99,6 +103,6 @@ Run `./Tests/benchmark.sh` to benchmark print preparation. After the offline tes
 ./build/update-check --live
 ```
 
-Use `./Tools/package.sh v0.6.1` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
+Use `./Tools/package.sh v0.6.2` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
 
 [Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Performance](docs/performance.md) · [Acknowledgements](README.md#参考项目) · [License](LICENSE)

@@ -3,8 +3,9 @@
 
 #include <cups/pwg.h>
 
-// The caller owns the returned IPP response. Only send Get-Printer-Attributes.
-static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
+// The caller owns the response. Probe 0 reads capabilities. Probes 1-3
+// validate attributes only, never create a job or transfer document data.
+static inline ipp_t *tp_query(cups_dest_t *dest, int device, int probe) {
     char resource[1024] = {0}, host[1024] = "localhost", uri[4096] = {0};
     http_t *http = NULL;
     if (device) {
@@ -19,9 +20,20 @@ static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
     httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof uri,
                     http && httpIsEncrypted(http) ? "ipps" : "ipp", NULL, host,
                     http ? httpAddrPort(httpGetAddress(http)) : ippPort(), resource);
-    ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    ipp_t *req = ippNewRequest(probe ? IPP_OP_VALIDATE_JOB : IPP_OP_GET_PRINTER_ATTRIBUTES);
     if (!req) { if (http) httpClose(http); return NULL; }
     ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    if (probe) {
+        ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
+        ippAddBoolean(req, IPP_TAG_OPERATION, "ipp-attribute-fidelity", 1);
+        if (probe & 1)
+            ippAddString(req, IPP_TAG_JOB, IPP_TAG_KEYWORD, "print-color-mode", NULL, "monochrome");
+        if (probe & 2)
+            ippAddResolution(req, IPP_TAG_JOB, "printer-resolution", IPP_RES_PER_INCH, 1200, 1200);
+        ipp_t *result = cupsDoRequest(http, req, resource);
+        if (http) httpClose(http);
+        return result;
+    }
     const char *attrs[] = {
         "printer-state", "printer-is-accepting-jobs", "media-supported", "media-default",
         "media-col-database", "media-type-supported", "media-source-supported",
@@ -38,6 +50,10 @@ static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
         return NULL;
     }
     return response;
+}
+
+static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
+    return tp_query(dest, device, 0);
 }
 
 // Query the local scheduler only for jobs that need an explanation.

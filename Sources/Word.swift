@@ -104,23 +104,30 @@ final class WordConverter {
           source.url.lastPathComponent))
     }
   }
-  func convert(_ original: URL, engine: DocumentEngine = .word) throws -> WordResult {
+  func convert(
+    _ original: URL, engine: DocumentEngine = .word,
+    stage: (String) -> Void = { _ in }
+  ) throws -> WordResult {
     lock.lock()
     defer { lock.unlock() }
     let url = original.standardizedFileURL.resolvingSymlinksInPath()
+    stage(tr("Checking original"))
     try check(url)
     let data = try read(url)
     let digest = Data(SHA256.hash(data: data))
     let reference = WordReference(url: url, digest: digest, engine: engine)
     let key = (Data(engine.rawValue.utf8) + digest) as NSData
+    stage(tr("Checking cache"))
     if let cached = cache.object(forKey: key) {
       return WordResult(pdf: cached as Data, reference: reference, reused: true)
     }
+    stage(tr("Converting to PDF"))
     let pdf: Data
     switch engine {
     case .word: pdf = try renderWord(url, data)
     case .libre: pdf = try libre(data)
     }
+    stage(tr("Checking converted pages"))
     guard let document = PDFDocument(data: pdf), document.pageCount > 0, document.allowsPrinting
     else {
       if engine == .word {

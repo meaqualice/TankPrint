@@ -199,6 +199,20 @@ struct IPPAttributes {
   func capabilities() -> PrinterCapabilities {
     var c = PrinterCapabilities()
     c.papers = papers()
+    c.mediaRules = values("media-col-database", IPP_TAG_BEGIN_COLLECTION) { a, i in
+      guard let item = ippGetCollection(a, i),
+        let dims = ippFindAttribute(item, "media-size", IPP_TAG_BEGIN_COLLECTION),
+        let pair = ippGetCollection(dims, 0)
+      else { return nil }
+      let size = IPPAttributes(pair)
+      let data = IPPAttributes(item)
+      guard let w = size.integer("x-dimension"), let h = size.integer("y-dimension") else {
+        return nil
+      }
+      return PrinterCapabilities.MediaRule(
+        width: w, height: h, type: data.keys("media-type").first,
+        source: data.keys("media-source").first)
+    }
     c.defaultPaper = keys("media-default").first
     c.media = keys("media-type-supported").filter { $0 != "auto" }
     c.sources = keys("media-source-supported").filter { $0 != "auto" }

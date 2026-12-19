@@ -32,6 +32,8 @@ struct Submission: Codable {
   let copies: Int
   // Snapshot the negotiated attributes for retries and the second manual pass.
   var profile: PrinterCapabilities?
+  var feedProfile: FeedProfile?
+  var calibrationTrial: Bool?
   var arguments: [String] {
     // Older pending backs only store their legacy paper index.
     let caps = profile ?? PrinterCapabilities(papers: Paper.legacy)

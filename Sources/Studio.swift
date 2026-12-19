@@ -70,7 +70,8 @@ enum Spool {
     }
   }
   var submission: Submission {
-    Submission(queue: queue, options: o, copies: copies, profile: capabilities)
+    Submission(
+      queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration)
   }
   var printer: Printer? { printers.first { $0.id == queue } }
   var printerTitle: String { printer?.title ?? tr("No printer selected") }
@@ -88,7 +89,7 @@ enum Spool {
     refreshPrinters()
   }
   func refreshPrinters(automatic: Bool = false) {
-    if automatic && refreshing { return }
+    if automatic && (refreshing || showCalibration) { return }
     generation += 1
     let request = generation
     refreshing = true
@@ -209,7 +210,70 @@ enum Spool {
   @Published var defaultName = "日常文档" {
     didSet { UserDefaults.standard.set(defaultName, forKey: "defaultName") }
   }
-  @Published var reverse = true { didSet { UserDefaults.standard.set(reverse, forKey: "reverse") } }
+  let previewCache = PreviewCache()
+  func previewRequests() -> [PreviewRequest] {
+    let list = faces
+    return [index, index - 1, index + 1].compactMap { i in
+      guard list.indices.contains(i) else { return nil }
+      let f = list[i]
+      return PreviewRequest(docs[f.doc], f.pages, o)
+    }
+  }
+  private let legacyReverse: Bool
+  @Published private var calibrations = [String: FeedProfile]()
+  @Published var showCalibration = false
+  @Published var trialQueue: String?
+  var calibration: FeedProfile? { calibrations[queue] }
+  var reverse: Bool { calibration?.reverse ?? legacyReverse }
+  func saveCalibration(_ profile: FeedProfile, for id: String) {
+    guard !id.isEmpty else { return }
+    calibrations[id] = profile
+    UserDefaults.standard.set(try? JSONEncoder().encode(calibrations), forKey: "feedProfiles")
+  }
+  func startTrial() {
+    guard !busy, back == nil, printer?.available == true, deviceState != .refusing,
+      !damagedRecovery, !readingCapabilities, !confirm
+    else { return }
+    attempt {
+      let sample = try TestCharts.make(calibration: true)
+      var options = capabilities.adjusted(Options(duplex: 1))
+      options.stock = o.selectedPaper
+      options.feed = o.feed
+      options.mediaType = o.mediaType
+      let job = Plan(counts: [4], options: options, reverse: false)
+      let request = Submission(
+        queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true)
+      prepare(job, request, [sample])
+    }
+  }
+  func loadChart() {
+    guard !busy, !confirm, back == nil else { return }
+    attempt {
+      let sample = try TestCharts.make(calibration: false)
+      accept([sample], external: true)
+      o.duplex = 0
+      o.up = 1
+      o.landscape = false
+      o.fit = 0
+      o.color = 1
+    }
+  }
+  private var conversionID: UUID?
+  private func convertDocument(_ url: URL, _ engine: DocumentEngine, _ index: Int, _ count: Int)
+    async throws -> WordResult
+  {
+    let id = UUID()
+    conversionID = id
+    defer { conversionID = nil }
+    return try await Task.detached {
+      try WordConverter.shared.convert(url, engine: engine) { stage in
+        Task { @MainActor in
+          guard self.conversionID == id else { return }
+          self.note = tr("%@ · %@ · %@/%@", engine.rawValue, stage, index, count)
+        }
+      }
+    }.value
+  }
   let readJobs: ([TrackedJob]) -> QueueSnapshot
   init(
     recovery: RecoveryStore = .live, initialQueue: String? = nil,
@@ -217,6 +281,7 @@ enum Spool {
     send: @escaping (Submission, URL) throws -> Int32 = { try $0.send($1) },
     control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
   ) {
+    legacyReverse = UserDefaults.standard.object(forKey: "reverse") as? Bool ?? true
     self.readJobs = readJobs
     self.recovery = recovery
     self.sendFile = send
@@ -230,7 +295,11 @@ enum Spool {
       presets = list
     }
     defaultName = d.string(forKey: "defaultName") ?? "日常文档"
-    reverse = d.object(forKey: "reverse") as? Bool ?? true
+    if let data = d.data(forKey: "feedProfiles"),
+      let saved = try? JSONDecoder().decode([String: FeedProfile].self, from: data)
+    {
+      calibrations = saved
+    }
     o = presets.first { $0.name == defaultName }?.settings ?? Options()
     restoreBack()
   }
@@ -248,6 +317,7 @@ enum Spool {
     let selected = only ? focus.map { ($0.doc, $0.pages[0]) } : nil
     return Plan(
       counts: counts, options: o, copies: copies, current: selected, reverse: reverse,
+      rotateBack: calibration?.rotate ?? false,
       selection: chosen)
   }
   var selection: String { presets.first { capabilities.adjusted($0.settings) == o }?.name ?? "" }
@@ -297,7 +367,7 @@ enum Spool {
   }
 
   func load(_ urls: [URL], external: Bool = false) {
-    guard !busy && back == nil && !confirm else {
+    guard !busy && back == nil && !confirm && !showCalibration else {
       error = tr("Finish the current print job first.")
       return
     }
@@ -317,9 +387,7 @@ enum Spool {
               note = tr("Converting with %@ (%@/%@)", preferred.rawValue, i + 1, urls.count)
               let result: WordResult
               do {
-                result = try await Task.detached {
-                  try WordConverter.shared.convert(url, engine: preferred)
-                }.value
+                result = try await convertDocument(url, preferred, i + 1, urls.count)
               } catch let error as WordExportFailure {
                 guard LibreOffice.executable != nil else { throw error }
                 let alert = NSAlert()
@@ -336,9 +404,7 @@ enum Spool {
                   return
                 }
                 note = tr("Converting with LibreOffice…")
-                result = try await Task.detached {
-                  try WordConverter.shared.convert(url, engine: .libre)
-                }.value
+                result = try await convertDocument(url, .libre, i + 1, urls.count)
               }
               guard let pdf = PDFDocument(data: result.pdf) else {
                 throw Problem(tr("Could not read the converted file."))
@@ -642,10 +708,11 @@ enum Spool {
       error = tr("Select an available print queue first.")
       return
     }
+    prepare(plan, submission, docs)
+  }
+
+  private func prepare(_ job: Plan, _ request: Submission, _ sources: [Source]) {
     busy = true
-    let job = plan
-    let request = submission
-    let sources = docs
     let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.backs.isEmpty ? .single : .fronts)
     let id = UUID()
     preparationID = id
@@ -654,7 +721,7 @@ enum Spool {
     let worker = Task.detached(priority: .userInitiated) {
       for doc in Set(job.faces.map { $0.doc }) {
         try Task.checkCancellation()
-        if let ref = sources[doc].word { try WordConverter.shared.verify(ref) }
+        try sources[doc].verifyOriginal()
       }
       let files = try PrintFiles()
       for (side, faces, url) in [(pass, job.fronts, files.front), (.backs, job.backs, files.back)]
@@ -662,6 +729,10 @@ enum Spool {
         try Renderer.write(sources, faces, request.options, to: url) { count in
           Task { @MainActor in self.reportProgress(id, side, count, faces.count) }
         }
+      }
+      for doc in Set(job.faces.map { $0.doc }) {
+        try Task.checkCancellation()
+        try sources[doc].verifyOriginal()
       }
       return files
     }
@@ -725,6 +796,10 @@ enum Spool {
       back = nil
       uncertainBack = false
       clearRecovery()
+      if request.calibrationTrial == true {
+        trialQueue = request.queue
+        showCalibration = true
+      }
     }
     note = tr("Sent to print queue") + " #\(number)"
   }

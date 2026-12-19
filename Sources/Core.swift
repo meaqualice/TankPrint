@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import PDFKit
 
 struct Problem: LocalizedError {
@@ -153,10 +154,28 @@ struct Source: Identifiable {
   let name: String
   let document: PDFDocument
   var word: WordReference? = nil
+  private var original: (URL, Data)?
+  let drawLock = NSLock()
+  func verifyOriginal() throws {
+    if let word { try WordConverter.shared.verify(word) }
+    if let (url, digest) = original {
+      let current = try Data(contentsOf: url, options: .mappedIfSafe)
+      guard Data(SHA256.hash(data: current)) == digest else {
+        throw Problem(
+          tr(
+            "“%@” has changed. Remove the old copy and import the file again before printing.", name
+          ))
+      }
+    }
+  }
   init(url: URL) throws {
     name = url.lastPathComponent
     let data = try Data(contentsOf: url)
-    if let pdf = PDFDocument(data: data), pdf.pageCount > 0, !pdf.isLocked, pdf.allowsPrinting {
+    original = (url, Data(SHA256.hash(data: data)))
+    if url.pathExtension.lowercased() == "pdf"
+      || data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil,
+      let pdf = PDFDocument(data: data), pdf.pageCount > 0, !pdf.isLocked, pdf.allowsPrinting
+    {
       document = pdf
     } else if url.pathExtension.lowercased() != "pdf", let img = NSImage(data: data),
       let p = PDFPage(image: img)
@@ -190,7 +209,7 @@ struct Plan {
   var sheets: Int { (automatic ? fronts.count / 2 : fronts.count) * copies }
   init(
     counts: [Int], options o: Options, copies: Int = 1, current: (Int, Int)? = nil,
-    reverse: Bool = true, selection: IndexSet? = nil
+    reverse: Bool = true, rotateBack: Bool = false, selection: IndexSet? = nil
   ) {
     // Never combine different documents or copies on one physical sheet.
     automatic = o.automatic
@@ -216,7 +235,7 @@ struct Plan {
       faces += sides
       for i in stride(from: 0, to: sides.count, by: o.duplex == 0 ? 1 : 2) {
         let back = o.duplex != 0 && i + 1 < sides.count ? sides[i + 1].pages : []
-        pairs.append((sides[i], Face(d, back, o.duplex == 2)))
+        pairs.append((sides[i], Face(d, back, !o.automatic && ((o.duplex == 2) != rotateBack))))
       }
     }
     // Both passes use the same number of collated copies. Each copy has its own trailing blank.
@@ -326,6 +345,22 @@ enum Renderer {
       try progress(index + 1)
     }
   }
+  static func mayClip(_ doc: Source, _ face: Face, _ o: Options) -> Bool {
+    doc.drawLock.lock()
+    defer { doc.drawLock.unlock() }
+    for (i, r) in zip(face.pages, o.slots) {
+      guard let page = doc.document.page(at: i) else { return true }
+      let crop = page.bounds(for: .cropBox)
+      var w = crop.width
+      var h = crop.height
+      if page.rotation % 180 != 0 { swap(&w, &h) }
+      if o.up > 1 && (r.width > r.height) != (w > h) { swap(&w, &h) }
+      if o.fit == 1 && o.up == 1 && (w > r.width + 0.1 || h > r.height + 0.1) { return true }
+      if o.fit == 2 && abs(w * r.height - h * r.width) > 0.1 * max(w, h) { return true }
+    }
+    return false
+  }
+
   static func draw(_ c: CGContext, _ docs: [Source], _ face: Face, _ o: Options) throws {
     c.saveGState()
     defer { c.restoreGState() }
@@ -335,6 +370,9 @@ enum Renderer {
       c.translateBy(x: o.size.width, y: o.size.height)
       c.rotate(by: .pi)
     }
+    let source = docs[face.doc]
+    source.drawLock.lock()
+    defer { source.drawLock.unlock() }
     for (index, r) in zip(face.pages, o.slots) {
       guard let p = docs[face.doc].document.page(at: index) else {
         throw Problem(tr("Could not read page %@.", index + 1))

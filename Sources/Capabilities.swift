@@ -3,6 +3,21 @@ import Foundation
 // Keep the queue's vocabulary: it is CUPS that consumes our job attributes.
 // Device data can fill gaps or narrow choices when both endpoints report them.
 struct PrinterCapabilities: Codable, Equatable {
+  struct MediaRule: Codable, Equatable, Hashable {
+    let width, height: Int
+    let type, source: String?
+  }
+  var mediaRules: [MediaRule]?
+  func mediaConflict(_ o: Options) -> Bool {
+    let rules = (mediaRules ?? []).filter {
+      $0.width == o.selectedPaper.width && $0.height == o.selectedPaper.height
+    }
+    return !rules.isEmpty
+      && !rules.contains { rule in
+        (rule.type == nil || o.mediaType?.isEmpty != false || rule.type == o.mediaType)
+          && (rule.source == nil || o.feed == nil || rule.source == o.feed)
+      }
+  }
   var papers: [Paper] = []
   var defaultPaper: String?
   var media: [String] = []
@@ -82,6 +97,7 @@ struct PrinterCapabilities: Codable, Equatable {
         return updated
       }
     }
+    if mediaRules?.isEmpty != false { result.mediaRules = device.mediaRules }
     result.sides = shared(sides, device.sides)
     result.colors = shared(colors, device.colors)
     // Conflicting color declarations must not re-enable color on a mono device.

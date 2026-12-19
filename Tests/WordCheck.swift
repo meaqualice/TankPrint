@@ -33,7 +33,33 @@ import PDFKit
       let faces = Plan(counts: [2], options: layout).faces
       let sheet = try Renderer.pdf([Source(doc)], faces, layout)
       precondition(PDFDocument(data: sheet)?.pageCount == 1)
-      print("PASS", engine.rawValue, "真实导出、缓存及拼版")
+      let review = try converter.convert(
+        testDir.appendingPathComponent("review.docx"), engine: engine)
+      let rendered = PDFDocument(data: review.pdf)!
+      let pages = (0..<rendered.pageCount).map { rendered.page(at: $0)?.string ?? "" }
+      let full = pages.joined(separator: "\n")
+      let font =
+        rendered.page(at: 0)?.attributedString?.attribute(.font, at: 0, effectiveRange: nil)
+        as? NSFont
+      let facts =
+        [
+          "engine=\(engine.rawValue)", "pages=\(pages.count)",
+          "font=\(font?.fontName ?? "unknown")",
+        ]
+        + ["FONT42", "LEFT11", "RIGHT22", "OLD33", "NEW44", "ANCHOR55", "NOTE77", "PAGE66"].map {
+          "\($0)=\(full.contains($0))"
+        }
+      print(facts.joined(separator: " "))
+      try review.pdf.write(to: testDir.appendingPathComponent(stem + "-review.pdf"))
+      try facts.joined(separator: "\n").write(
+        to: testDir.appendingPathComponent(stem + "-review.txt"), atomically: true, encoding: .utf8)
+      guard pages.count == 2,
+        ["FONT42", "LEFT11", "RIGHT22", "NEW44", "ANCHOR55"].allSatisfy(pages[0].contains),
+        pages[1].contains("PAGE66"), !pages[0].contains("PAGE66")
+      else {
+        throw Problem("Unexpected DOCX review layout: " + facts.joined(separator: " "))
+      }
+      print("PASS", engine.rawValue, "真实导出、字体替换、表格、修订、批注锚点、分页、缓存及拼版")
       return
     }
     let work = testDir.appendingPathComponent(UUID().uuidString)
@@ -59,7 +85,13 @@ import PDFKit
       try fm.copyItem(atPath: "build/Sample-16.pdf", toPath: args[2])
       return "converted"
     }
-    let result = try converter.convert(original)
+    var stages = [String]()
+    let result = try converter.convert(original, stage: { stages.append($0) })
+    precondition(
+      stages == [
+        tr("Checking original"), tr("Checking cache"), tr("Converting to PDF"),
+        tr("Checking converted pages"),
+      ])
     let again = try converter.convert(original)
     precondition(calls == 1 && again.reused)
     let lo = try converter.convert(original, engine: .libre)
@@ -71,6 +103,7 @@ import PDFKit
     precondition(wordAgain.reused && wordAgain.pdf == result.pdf)
     let failure = WordConverter(
       folder: temp,
+      libre: { _ in result.pdf },
       invoke: { args in
         if args.count == 1 { return "free" }
         throw Problem("Word unavailable")
@@ -78,7 +111,10 @@ import PDFKit
     do {
       _ = try failure.convert(original)
       fatalError()
-    } catch is WordExportFailure {}
+    } catch is WordExportFailure {
+      let fallback = try failure.convert(original, engine: .libre)
+      precondition(fallback.reference.engine == .libre && !fallback.reused)
+    }
     let blocked = WordConverter(folder: temp, invoke: { _ in "busy" })
     do {
       _ = try blocked.convert(original)

@@ -2,6 +2,22 @@ import PDFKit
 
 @main struct SampleCheck {
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--validate-ink") {
+      let list = PrinterService.list()
+      guard
+        let printer = list.first(where: {
+          $0.id == Printer.preferred(list, saved: "") && $0.available
+        })
+      else {
+        throw Problem("No available queue")
+      }
+      let (_, caps) = PrinterService.inspect(printer)
+      let report = InkExperiment.run(
+        printer,
+        Submission(queue: printer.id, options: caps.adjusted(Options()), copies: 1, profile: caps))
+      print(report)
+      return
+    }
     if CommandLine.arguments.contains("--jobs") {
       let queue = Printer.preferred(PrinterService.list(), saved: "")
       guard !queue.isEmpty else {
@@ -129,5 +145,6 @@ import PDFKit
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
     try await checkWorkflow()
     try await checkAutomaticDuplex()
+    try await checkTools()
   }
 }

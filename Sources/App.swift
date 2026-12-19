@@ -20,7 +20,8 @@ import UniformTypeIdentifiers
         }
         CommandGroup(replacing: .printItem) {
           Button(tr("Print…")) { s.confirm = true }.keyboardShortcut("p").disabled(
-            !s.canSubmit || s.busy || s.back != nil)
+            s.docs.isEmpty || s.busy || s.readingCapabilities || s.confirm || s.showCalibration
+              || s.back != nil)
         }
       }
   }
@@ -92,6 +93,12 @@ struct StudioView: View {
                 Text(tr("Back submission uncertain. Check the queue and output before resending."))
                   .foregroundStyle(.orange)
               }
+              if let guide = s.back?.request.feedProfile { FeedGuide(profile: guide) }
+              if s.back?.request.calibrationTrial == true {
+                Text(
+                  tr("Keep the stack together. Note the output order, blank side and leading edge.")
+                ).font(.caption)
+              }
               Label(
                 tr(
                   "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
@@ -114,7 +121,7 @@ struct StudioView: View {
               }
               Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
               Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
-                !s.canSubmit)
+                s.docs.isEmpty || s.readingCapabilities)
             }
           }
         }.disabled(s.busy).padding(14)
@@ -208,28 +215,11 @@ struct StudioView: View {
       }
       Button(tr("Go Back"), role: .cancel) {}
     }
-    .alert(tr("Print to %@?", s.printerTitle), isPresented: $s.confirm) {
-      Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Print")) { s.printJob() }
-    } message: {
-      Text(
-        (s.only
-          ? tr(
-            "File: %@ · Page: %@\n", s.focus.map { s.docs[$0.doc].name } ?? "",
-            (s.focus?.pages.first ?? 0) + 1)
-          : (s.pageMode == .ranges ? tr("Page range: %@\n", s.rangeText) : ""))
-          + tr(
-            "%@ · %@ per side\n%@ · %@ · %@\n%@ · %@\n", s.summary, s.o.up,
-            s.o.selectedPaper.label, Options.colors[s.o.color], Options.duplex[s.o.duplex],
-            s.queue, s.deviceState.label)
-          + (s.adjustment.isEmpty ? "" : s.adjustment + "\n")
-          + (s.deviceState == .unreachable
-            ? tr("The printer is unreachable. The job may stay in the queue.\n") : "")
-          + (s.plan.backs.isEmpty
-            ? tr("This will send a print job to the printer.")
-            : tr(
-              "The fronts will print first. Test with two sheets to check feed direction and page order."
-            )))
+    .sheet(isPresented: $s.confirm) { PrintReview(s: s) }
+    .sheet(isPresented: $s.showCalibration, onDismiss: { s.trialQueue = nil }) {
+      CalibrationView(
+        s: s, queue: s.trialQueue ?? s.queue, profile: s.calibration ?? FeedProfile(),
+        recording: s.trialQueue != nil)
     }
   }
   var preview: some View {
@@ -241,11 +231,11 @@ struct StudioView: View {
             Text(ref.engine.rawValue).font(.caption).foregroundStyle(.secondary)
           }
         }
+        let requests = s.previewRequests()
         SheetPreview(
-          doc: s.docs[f.doc], pages: s.only ? [f.pages[0]] : f.pages, options: s.o, zoom: s.zoom,
-          edge: s.boundary
+          cache: s.previewCache, requests: requests, options: s.o, zoom: s.zoom, edge: s.boundary
         )
-        .id(PreviewID(id: s.docs[f.doc].id, pages: f.pages, options: s.o, only: s.only))
+        .id(requests.first?.key)
         HStack {
           Button {
             s.index -= 1
@@ -657,6 +647,7 @@ struct StudioView: View {
           Text(s.report).textSelection(.enabled)
         }
         if s.tab == 4 {
+          InkLab(s: s)
           Section(tr("Offline Checks")) {
             Button(tr("Add 32-Page Sample")) { s.sample() }
             Button(tr("Export Diagnostics…")) {
@@ -710,11 +701,16 @@ struct StudioView: View {
             .foregroundStyle(.secondary)
         }
         Section(tr("Manual Duplex")) {
-          Toggle(tr("Reverse the second pass"), isOn: $s.reverse)
-          Text(
-            tr(
-              "Test with four pages. Toggle this if page 4 prints behind page 1. Short-edge binding rotates the backs by 180°."
-            ))
+          Text(s.printerTitle)
+          if let profile = s.calibration {
+            FeedGuide(profile: profile)
+            Text(profile.reverse ? tr("Reverse the second pass") : tr("Normal order"))
+            Text(
+              profile.rotate
+                ? tr("Rotate backs 180° for long-edge binding") : tr("No extra rotation"))
+          }
+          Button(tr("Two-sheet calibration")) { s.showCalibration = true }
+            .disabled(s.printer == nil || s.readingCapabilities)
         }
         Section(tr("System Print Menu")) {
           Button(tr("Add TankPrint to the PDF Menu")) { s.service() }
@@ -753,15 +749,12 @@ struct StudioView: View {
   }
 }
 
-struct PreviewID: Hashable {
-  let id: UUID, pages: [Int], options: Options, only: Bool
-}
 final class PreviewState: ObservableObject {
   @Published var page: PDFDocument?
   @Published var problem = ""
 }
 struct SheetPreview: View {
-  let doc: Source, pages: [Int], options: Options, zoom: Double, edge: Bool
+  let cache: PreviewCache, requests: [PreviewRequest], options: Options, zoom: Double, edge: Bool
   @StateObject var state = PreviewState()
   var body: some View {
     GeometryReader { g in
@@ -791,14 +784,24 @@ struct SheetPreview: View {
           }
         }.frame(minWidth: g.size.width, minHeight: g.size.height)
       }
-    }.task {
+    }.task(id: requests) {
+      guard let current = requests.first else { return }
       do {
-        let data = try Renderer.pdf([doc], [Face(0, pages)], options, preview: true)
+        let data = try await cache.render(current)
+        try Task.checkCancellation()
         guard let pdf = PDFDocument(data: data) else {
           throw Problem(tr("Could not generate a preview."))
         }
         state.page = pdf
-      } catch { state.problem = error.localizedDescription }
+        state.problem = ""
+        try await Task.sleep(for: .milliseconds(100))
+        for neighbor in requests.dropFirst() {
+          try Task.checkCancellation()
+          _ = try? await cache.render(neighbor)
+        }
+      } catch is CancellationError { return } catch {
+        if !Task.isCancelled { state.problem = error.localizedDescription }
+      }
     }
   }
 }

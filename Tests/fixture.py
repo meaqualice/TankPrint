@@ -6,3 +6,25 @@ with ZipFile(folder/'中文排版.docx','w') as z:
     z.writestr('[Content_Types].xml','''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>''')
     z.writestr('_rels/.rels','''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>''')
     z.writestr('word/document.xml','''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>TankPrint 01 中文排版验证</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>表格</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Table 42</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:br w:type="page"/><w:t>TankPrint 02 公式</w:t></w:r></w:p><w:p><m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>''')
+
+# An absent typeface, a real table, a tracked replacement, a comment and a
+# forced page break. Keep each probe identifiable in extracted PDF text.
+with ZipFile(folder/'中文排版.docx') as base, ZipFile(folder/'review.docx','w') as out:
+    out.writestr('_rels/.rels',base.read('_rels/.rels'))
+    out.writestr('[Content_Types].xml',base.read('[Content_Types].xml').decode().replace('</Types>',
+        '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>'))
+    out.writestr('word/_rels/document.xml.rels','''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rComment" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>
+    </Relationships>''')
+    out.writestr('word/comments.xml','''<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:comment w:id="0" w:author="Reviewer" w:date="2025-01-01T00:00:00Z"><w:p><w:r><w:t>NOTE77</w:t></w:r></w:p></w:comment>
+    </w:comments>''')
+    out.writestr('word/document.xml','''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+      <w:p><w:r><w:rPr><w:rFonts w:ascii="TankPrintMissingFont987" w:hAnsi="TankPrintMissingFont987" w:eastAsia="TankPrintMissingFont987"/></w:rPr><w:t>FONT42 中文字体替换</w:t></w:r></w:p>
+      <w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+      <w:tr><w:tc><w:p><w:r><w:t>LEFT11</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>RIGHT22</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+      <w:p><w:del w:id="1" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>OLD33</w:delText></w:r></w:del>
+      <w:ins w:id="2" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:t>NEW44</w:t></w:r></w:ins></w:p>
+      <w:p><w:commentRangeStart w:id="0"/><w:r><w:t>ANCHOR55</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>
+      <w:p><w:r><w:br w:type="page"/><w:t>PAGE66</w:t></w:r></w:p>
+      <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>''')

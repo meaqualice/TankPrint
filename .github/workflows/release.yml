@@ -1,0 +1,30 @@
+name: macOS Universal Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify version and release notes
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+          test -s "docs/releases/$GITHUB_REF_NAME.md"
+      - name: Run offline regression tests
+        run: ./build.sh test
+      - name: Build and verify the universal archive
+        run: ./Tools/package.sh "$GITHUB_REF_NAME"
+      - name: Upload verified assets to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "TankPrint $GITHUB_REF_NAME · macOS Universal" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.zip" build/SHA256SUMS.txt

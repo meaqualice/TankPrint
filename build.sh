@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p build/modules
 export CLANG_MODULE_CACHE_PATH="$PWD/build/modules"
-flags=(-O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$CLANG_MODULE_CACHE_PATH")
+common=(-O -parse-as-library -swift-version 5 -module-cache-path "$CLANG_MODULE_CACHE_PATH")
+flags=("${common[@]}" -target "$(uname -m)-apple-macosx14.0")
 if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Tests/Test.swift -o build/check
@@ -22,7 +23,18 @@ if [[ "${1:-}" == test ]]; then
 fi
 app=build/TankPrint.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-xcrun swiftc "${flags[@]}" -import-objc-header Sources/Printing.h Sources/*.swift -lcups -o "$app/Contents/MacOS/TankPrint"
+binary="$app/Contents/MacOS/TankPrint"
+sources=(-import-objc-header Sources/Printing.h Sources/*.swift -lcups)
+if [[ "${1:-}" == universal ]]; then
+  for arch in arm64 x86_64; do
+    xcrun swiftc "${common[@]}" -target "$arch-apple-macosx14.0" "${sources[@]}" -o "build/TankPrint-$arch"
+  done
+  xcrun lipo -create build/TankPrint-arm64 build/TankPrint-x86_64 -output "$binary"
+  xcrun lipo "$binary" -verify_arch arm64
+  xcrun lipo "$binary" -verify_arch x86_64
+else
+  xcrun swiftc "${flags[@]}" "${sources[@]}" -o "$binary"
+fi
 mkdir -p build/TankPrint.iconset
 xcrun swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" Tools/Icon.swift
 cp -R Resources/*.lproj "$app/Contents/Resources/"

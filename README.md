@@ -4,7 +4,7 @@
 
 TankPrint 是一款支持多品牌打印机的原生 macOS 打印工具。你可以把 PDF、图片和 DOCX 放进同一个队列，选择页码、调整每面页数、预览排版，再导出 PDF 或发送给系统打印机。
 
-**v0.5.1（待发布） · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
+**[v0.5.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.5.1) · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
 
 TankPrint 使用 macOS 已安装的 CUPS 队列，无需替换 AirPrint 驱动。程序根据所选队列和设备声明的能力显示打印选项。项目独立开发，与打印机厂商无隶属关系。
 
@@ -18,7 +18,9 @@ TankPrint follows your macOS language by default. Go to **Settings → Language 
 
 ## 快速开始
 
-在安装了 Xcode 和 macOS SDK 的 Mac 上构建。构建脚本使用当前机器的架构，生成带本地签名的应用，尚未公证。
+从 [GitHub Releases](https://github.com/meaqualice/TankPrint/releases/latest) 下载 macOS 通用版 ZIP，解压后将 TankPrint.app 移至「应用程序」。支持 Apple Silicon 和 Intel。应用采用临时签名，未经 Apple 公证，macOS 可能阻止打开。
+
+如需从源码构建，请在安装了 Xcode 和 macOS SDK 的 Mac 上运行以下命令。构建脚本使用当前机器的架构，生成带本地签名的应用，尚未公证。
 
 ```sh
 git clone https://github.com/meaqualice/TankPrint.git
@@ -140,6 +142,8 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 ```
 
 推送至 main 或发起 PR 会触发 [macOS 回归和构建](.github/workflows/ci.yml)。运行 `./Tests/benchmark.sh` 可复测[打印准备性能](docs/performance.md)。
+
+发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.5.1.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 ZIP 与 SHA256SUMS.txt 上传至草稿。下载复核后再发布。可用 `./Tools/package.sh v0.5.1` 在本地试构建。
 
 以下可选检查在基础测试之后运行，分别调用本机 Word、LibreOffice 或查询打印机。它们均不会提交打印作业。
 

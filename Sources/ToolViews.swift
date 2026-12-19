@@ -240,3 +240,28 @@ struct InkLab: View {
     }.onChange(of: s.queue) { _, _ in result = "" }
   }
 }
+
+struct UpdateSection: View {
+  @ObservedObject var s: Studio
+  var body: some View {
+    Section(tr("Software updates")) {
+      LabeledContent(tr("Installed version"), value: Updates.installed)
+      HStack {
+        Button(tr("Check for Updates…")) { s.checkUpdates() }.disabled(s.checkingUpdate)
+        if s.checkingUpdate { ProgressView().controlSize(.small) }
+      }
+      if let latest = s.latestRelease, let current = StableVersion(Updates.installed) {
+        if current < latest {
+          Link(tr("View TankPrint %@ on GitHub", latest), destination: latest.page)
+        } else {
+          Text(tr("Up to date. Latest stable version: %@", latest))
+        }
+      } else if s.updateFailed {
+        Text(tr("Could not check for updates. Try again later.")).foregroundStyle(.orange)
+        Link(tr("Open GitHub Releases"), destination: Updates.releases)
+      }
+      Text(tr("Checks GitHub only when requested. Download and install updates manually."))
+        .font(.caption).foregroundStyle(.secondary)
+    }
+  }
+}

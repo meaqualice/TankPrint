@@ -18,7 +18,7 @@ jobs:
           test -s "docs/releases/$GITHUB_REF_NAME.md"
       - name: Run offline regression tests
         run: ./build.sh test
-      - name: Build and verify the universal archive
+      - name: Build and verify universal ZIP and DMG
         run: ./Tools/package.sh "$GITHUB_REF_NAME"
       - name: Upload verified assets to a draft release
         env:
@@ -27,4 +27,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "TankPrint $GITHUB_REF_NAME · macOS Universal" \
             --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.zip" build/SHA256SUMS.txt
+            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.zip" \
+            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.dmg" build/SHA256SUMS.txt

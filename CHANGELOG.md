@@ -1,5 +1,12 @@
 # 更新日志
 
+## [0.6.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.1) · 2026-12-19
+
+- 以通用版 DMG 和 ZIP 两种格式发布。自动核对 SHA-256、架构、签名、应用资源和两种安装包的内容。
+- 在应用菜单和设置中手动检查 GitHub 最新稳定版。诊断报告改为读取应用实际版本。
+- 补充[英文说明](README.en.md)、中英文实机截图及问题和功能建议模板。
+- 本版使用临时签名，未经 Apple 公证。
+
 ## [0.6.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.0) · 2026-12-19
 
 - 新增 6、9、12、25 合一、单元格边框、行列优先、间距、额外边距和同页重复。

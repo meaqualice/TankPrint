@@ -9,7 +9,7 @@ if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Tests/Test.swift -o build/check
   build/check
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
   build/sample -interfaceLanguage zh-Hans
   python3 Tests/fixture.py
   cp Resources/Word.applescript build/Word.applescript
@@ -19,6 +19,8 @@ if [[ "${1:-}" == test ]]; then
   build/printer-check
   xcrun swiftc "${flags[@]}" -import-objc-header Sources/Printing.h Sources/{Localization,Core,Word,Printers,Capabilities}.swift Tests/LocalizationCheck.swift -lcups -o build/check-language
   build/check-language
+  xcrun swiftc "${flags[@]}" Sources/Updates.swift Tests/UpdateCheck.swift -o build/update-check
+  build/update-check
   exit
 fi
 app=build/TankPrint.app

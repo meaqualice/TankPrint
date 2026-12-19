@@ -1,0 +1,104 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="TankPrint icon"></p>
+
+# TankPrint
+
+[简体中文](README.md) · **English** · [Download v0.6.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.1) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
+
+Queue PDFs, photos and Word documents, select pages across files, preview the layout and print or export a PDF. TankPrint uses your existing macOS print queues. Available features depend on the capabilities reported by CUPS and the printer.
+
+![Print Documents showing four original pages on one side](docs/screenshots/screen-en-main.png)
+
+The built-in sample works offline. The printer in these screenshots was unreachable, so the app is showing the options reported by the local queue.
+
+## Install and update
+
+1. Download the universal **DMG** from [GitHub Releases](https://github.com/meaqualice/TankPrint/releases/latest). Open it, drag TankPrint to Applications and eject the disk image. Alternatively, unzip the universal ZIP and move TankPrint.app to Applications. You only need one format.
+2. Open TankPrint. For DOCX files, install [Microsoft Word](https://www.microsoft.com/microsoft-365/word) or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). PDFs and images work without either converter.
+3. Choose **TankPrint → Check for Updates…** or **Settings → Software updates** to check the latest stable GitHub release. A newer version opens from a link in Settings. Finish any pending print jobs and export drafts you need to keep, then quit TankPrint before replacing the app.
+
+This build is ad hoc signed and has not been notarized by Apple. macOS may block it. You can also [build from source](#build-and-test). Both architecture slices are checked during packaging. Intel hardware and a clean installation on a fresh Mac have not been tested.
+
+To verify a download, put the package and `SHA256SUMS.txt` from the same release in one folder. Run the line for the file you downloaded in that folder.
+
+```sh
+grep 'macOS-universal\.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'macOS-universal\.zip$' SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+## Try a layout without printing
+
+1. Choose **Try 32-Page Sample** in the empty workspace.
+2. Expand **Advanced** and choose 4 pages per side. You should see 8 output sides. Turn on cell borders to include them in the PDF. Layout guides are preview-only.
+3. Open **Thumbnails**. Switch between **Pages** and **Sides**. Click a page to jump to it, Command-click to select multiple pages, Shift-click to select a range or right-click to exclude a page. The range field stays in sync.
+4. Press **⌘S** to export one copy. Exporting does not create a print job. Normal layouts omit print-only duplex padding, reverse order and back rotation. Booklets keep their imposed spreads and blank cells.
+
+The app follows the system language by default. Choose English or Simplified Chinese under **Settings → Language / 语言**. Existing preset names are preserved.
+
+## Files, layouts and presets
+
+- Open or drop PDFs, JPEG, PNG, HEIC, TIFF and unencrypted DOCX files. Convert multipage TIFF files to PDF first. Change the file order from the toolbar.
+- Page numbers run across files. If the first document has five pages, `4-7` selects its last two pages and the next document’s first two pages. Each file starts on a new sheet. Reordering files keeps selections tied to the original documents.
+- Choose 1, 2, 4, 6, 8, 9, 12, 16 or 25 pages per side. Set row or column order, spacing, borders and extra margins within the printable area. **Repeat page** fills each side with copies of one source page.
+- **Booklet** pads each file to a multiple of four pages. Fold the landscape sheets in half and use short-edge duplex. For eight pages the outside sheet contains 8 and 1 on the front, 2 and 7 on the back.
+- Save paper, color, quality and layout settings as a preset. Use **Presets** to edit, duplicate, reorder or choose a default. Presets can be limited to one queue. Import and export JSON from Settings.
+
+![Quick Print showing the outside spread of a 32-page booklet](docs/screenshots/screen-en-quick.png)
+
+## Quick Print and keyboard shortcuts
+
+Quick Print and the main window keep separate files, selections, copy counts and print settings. Opening Quick Print with an empty queue copies the current draft. Files opened from other apps go to Quick Print. Return to the previous queue to recover an earlier draft. Editing drafts last until the app quits.
+
+To add TankPrint to the macOS PDF menu, move it to its permanent location first, then use Settings. In another app select Print, open the PDF menu and choose TankPrint. Keep the original app at one page per side. Remove the alias in `~/Library/PDF Services` to remove the menu entry.
+
+| Action | Shortcut |
+| --- | --- |
+| Open, export PDF, review before printing | ⌘O, ⌘S, ⌘P |
+| Zoom in, zoom out, fit to window | ⌘+, ⌘−, ⌘0 |
+| Previous or next side | ← or ↑, → or ↓ |
+| Toggle large preview | Space |
+| Refresh queues and jobs | ⌘R |
+| Settings | ⌘, |
+
+## Printing and recovery
+
+- Select a queue before choosing paper, tray, quality, color and duplex options. TankPrint queries CUPS and, where possible, the IPP device. When capabilities are unknown, basic settings and manual duplex remain available. Review adjusted presets after changing queues.
+- Check page ranges, sheet counts and warnings before submitting. If an original has changed, remove it and import it again. Missing margins, unlisted media combinations and scaling can affect clipping.
+- **Automatic duplex** submits a single job. Each odd-length file is padded so the next file starts on a fresh sheet. Device settings that skip blanks may disrupt this.
+- **Manual duplex** uses two passes. In Settings, use the two-sheet calibration wizard for each queue. Exporting its PDF is paperless. Printing the test sends a real job. Keep sheets 1 and 3 together, record face and feed direction, reload for the blank sides, then print the backs. Record whether page 2 or 4 is behind page 1 and whether the back arrows point down when turned like a book. Recalibrate if the feed path changes.
+- You can cancel preparation and manage submitted jobs in **Print Jobs**. CUPS completion does not establish physical output. Before retrying, check the printer and queue. Retrying repeats the whole pass. An uncertain back submission is never automatically resent.
+- **Diagnostics** can export a grayscale chart and validate monochrome and 1200 dpi parameters without uploading a document or creating a job. Acceptance does not establish black-only ink use or physical resolution. App-side grayscale and binary rendering use 300 dpi for draft and normal quality, 600 dpi for high quality.
+
+## DOCX and privacy
+
+- Word is the default converter. Close the original in Word first. If Word export fails, you can confirm a switch to LibreOffice for that file. Inspect fonts, revisions, comments and page breaks in the preview. Legacy DOC and DOCM are unsupported.
+- Conversion runs locally. Word may request Automation access and permission for `~/Library/Caches/local.tankprint.desktop/Word`. Grant access only to that dedicated folder. Unexpected exits may leave temporary files.
+- For manual duplex, pending backs are stored separately in `Pending` and `PendingQuick` under `~/Library/Application Support/local.tankprint.desktop/`. Check the original queue and completed fronts after relaunching. Pending data is removed after submission or discard.
+- Printing sends the job to the selected system queue. IPP checks may require Local Network permission. Update checks contact GitHub only on request. They send no document contents, filenames or printer details. Downloads and installation are manual.
+- Before [reporting a problem](https://github.com/meaqualice/TankPrint/issues/new/choose), remove filenames, user paths, queue names, addresses and serial numbers from screenshots and logs.
+
+## Build and test
+
+Install Xcode and the macOS SDK. The offline tests also require Python 3 for synthetic DOCX fixtures.
+
+```sh
+git clone https://github.com/meaqualice/TankPrint.git
+cd TankPrint
+./build.sh test
+./build.sh
+open build/TankPrint.app
+```
+
+Run `./Tests/benchmark.sh` to benchmark print preparation. After the offline tests, the following optional checks use installed converters, local queues or the public GitHub Releases API. They do not submit print jobs.
+
+```sh
+./Tests/word-smoke.sh
+./build/word-check --libre
+./build/printer-check --live
+./build/sample --jobs
+./build/sample --validate-ink -interfaceLanguage zh-Hans
+./build/update-check --live
+```
+
+Use `./Tools/package.sh v0.6.1` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
+
+[Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Performance](docs/performance.md) · [Acknowledgements](README.md#参考项目) · [License](LICENSE)

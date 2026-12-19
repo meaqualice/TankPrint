@@ -19,6 +19,14 @@ struct StudioCommands: Commands {
       Button(tr("Export PDF…")) { s.exportPDF() }.keyboardShortcut("s")
         .disabled(!s.idle || !s.canPrint)
     }
+    CommandGroup(after: .appInfo) {
+      Button(tr("Check for Updates…")) {
+        if workspace.main.quick { workspace.main.leaveQuick() }
+        workspace.main.tab = 5
+        openWindow(id: "studio")
+        workspace.main.checkUpdates()
+      }.disabled(!workspace.main.idle || workspace.main.checkingUpdate)
+    }
     CommandGroup(replacing: .appSettings) {
       Button(tr("Settings")) {
         if workspace.main.quick { workspace.main.leaveQuick() }

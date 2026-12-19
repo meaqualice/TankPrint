@@ -2,9 +2,11 @@
 
 # TankPrint
 
+**简体中文** · [English](README.en.md)
+
 TankPrint 是一款支持多品牌打印机的原生 macOS 打印工具。你可以把 PDF、图片和 DOCX 放进同一个队列，选择页码、调整每面页数、预览排版，再导出 PDF 或发送给系统打印机。
 
-**[v0.6.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.0) · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
+**[v0.6.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.1) · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
 
 TankPrint 使用 macOS 已安装的 CUPS 队列，无需替换 AirPrint 驱动。程序根据所选队列和设备声明的能力显示打印选项。项目独立开发，与打印机厂商无隶属关系。
 
@@ -18,7 +20,21 @@ TankPrint follows your macOS language by default. Go to **Settings → Language 
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/meaqualice/TankPrint/releases/latest) 下载 macOS 通用版 ZIP，解压后将 TankPrint.app 移至「应用程序」。支持 Apple Silicon 和 Intel。应用采用临时签名，未经 Apple 公证，macOS 可能阻止打开。
+从 [GitHub Releases](https://github.com/meaqualice/TankPrint/releases/latest) 选择一种通用版安装包，支持 Apple Silicon 和 Intel。
+
+- **DMG**。打开磁盘映像，把 TankPrint.app 拖到「应用程序」文件夹，再推出映像。
+- **ZIP**。解压后把 TankPrint.app 移到「应用程序」文件夹。
+
+应用使用临时签名，未经 Apple 公证，macOS 可能阻止打开。打包流程会核验两种架构，尚未在 Intel 真机或全新系统上验收。
+
+在「TankPrint → 检查更新…」或「设置 → 软件更新」查看 GitHub 最新稳定版。如有新版，点链接打开发布页。更新前请处理完待打印的背面，导出需要保留的草稿，退出应用后再替换旧版。
+
+下载同一版本的 `SHA256SUMS.txt`，放在安装包所在目录。按下载格式选择一行运行，确认结果为 `OK`。
+
+```sh
+grep 'macOS-universal\.dmg$' SHA256SUMS.txt | shasum -a 256 -c -
+grep 'macOS-universal\.zip$' SHA256SUMS.txt | shasum -a 256 -c -
+```
 
 如需从源码构建，请在安装了 Xcode 和 macOS SDK 的 Mac 上运行以下命令。构建脚本使用当前机器的架构，生成带本地签名的应用，尚未公证。
 
@@ -37,7 +53,11 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 2. 将「每面页数」设为 8 或 16。32 页原稿分别排成 4 面或 2 面。
 3. 点击「导出 PDF」检查效果。导出保留一份拼版结果，包括小册子的装订页序和补白。普通模式按阅读顺序导出，不包含打印专用的双面补白、逆序和旋转，也不会提交打印任务。
 
-下图为内置样稿经过应用渲染后的第一页。每面 8 页时，原稿旋转以利用横向单格。
+下图是控制中心使用内置样稿的实机截图。截图时设备离线，应用仍能读取本机队列的选项并预览拼版。
+
+![控制中心的缩略图、四合一预览和打印设置](docs/screenshots/screen-zh-Hans-main.png)
+
+下表为内置样稿经过应用渲染后的第一页。每面 8 页时，原稿旋转以利用横向单格。
 
 | 每面 8 页 · 2 列 × 4 行 | 每面 16 页 · 4 列 × 4 行 |
 | :---: | :---: |
@@ -80,6 +100,10 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 | 控制中心 · 六合一 | 快速打印 · 小册子外张正面 |
 | --- | --- |
 | ![带边框的六合一预览](docs/layout-six.png) | ![小册子封底和封面](docs/layout-booklet.png) |
+
+快速打印窗口中，32 页小册子的外张正面包含第 32 页和第 1 页。
+
+![快速打印的小册子预览](docs/screenshots/screen-zh-Hans-quick.png)
 
 ### 管理预设
 
@@ -147,6 +171,9 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 
 ## 权限与数据
 
+- 仅在手动检查更新时访问 GitHub 的公开发布接口。请求不包含文档、文件名或打印机信息。应用不会自动下载或安装更新。
+- [提交问题或建议](https://github.com/meaqualice/TankPrint/issues/new/choose)前，请隐去文件名、用户路径、队列名称、设备地址、序列号及文档内容。
+
 - TankPrint 在本机处理文档，不通过项目服务器转换文件。打印时，CUPS 会把作业发送到你选择的打印队列。
 - 查询局域网 IPP 或 IPPS 设备状态可能需要本地网络权限。其他连接方式可能显示「在线状态未知」。
 - 首次调用 Word 时，macOS 可能要求允许自动化控制。Word 如请求转换目录访问权限，只需选择 `~/Library/Caches/local.tankprint.desktop/Word`。转换完成后应用尝试清理临时副本，异常退出可能残留文件。
@@ -177,9 +204,9 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 
 推送至 main 或发起 PR 会触发 [macOS 回归和构建](.github/workflows/ci.yml)。运行 `./Tests/benchmark.sh` 可复测[打印准备性能](docs/performance.md)。
 
-发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.6.0.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 ZIP 与 SHA256SUMS.txt 上传至草稿。下载复核后再发布。可用 `./Tools/package.sh v0.6.0` 在本地试构建。
+发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.6.1.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 DMG、ZIP 与 SHA256SUMS.txt 上传至草稿。下载三个附件后，用 `./Tools/verify-release.sh 下载目录` 复核签名、架构、校验和及两种安装包的一致性，再发布。可用 `./Tools/package.sh v0.6.1` 在本地试构建。
 
-以下可选检查在基础测试之后运行，分别调用本机 Word、LibreOffice 或查询打印机。它们均不会提交打印作业。
+以下可选检查在基础测试之后运行，分别调用本机 Word、LibreOffice、查询打印机或访问 GitHub 公开发布接口。它们均不会提交打印作业。
 
 ```sh
 ./Tests/word-smoke.sh
@@ -187,6 +214,7 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 ./build/printer-check --live
 ./build/sample --jobs
 ./build/sample --validate-ink -interfaceLanguage zh-Hans
+./build/update-check --live
 ```
 
 参见 [P1 无纸验证记录](docs/p1-verification.md)，包括两种 DOCX 引擎的差异和本机 IPP 参数校验结果。

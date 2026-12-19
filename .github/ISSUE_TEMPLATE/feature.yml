@@ -1,0 +1,27 @@
+name: "功能建议 / Feature request"
+description: "描述要改进的使用场景。Suggest an improvement to your printing workflow."
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请隐去文件名、文件路径、设备地址、队列名称和文档内容。
+        This issue is public. Remove filenames, paths, device addresses, queue names and document content from text and screenshots.
+  - type: textarea
+    id: task
+    attributes:
+      label: "使用场景 / What are you trying to do?"
+      description: "请用虚构的样稿举例。Give an example using a synthetic document."
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: "希望的结果 / Desired behaviour"
+      description: "如果涉及排版，请说明原稿页序、每面页数和纸张数。For layouts, include page order, pages per side and expected sheet count."
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: "目前的做法 / Current workaround"

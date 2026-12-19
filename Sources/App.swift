@@ -640,7 +640,8 @@ struct StudioView: View {
                 s.attempt {
                   try
                     ([
-                      "TankPrint 0.5.1", s.printerTitle, s.queue, s.deviceState.label,
+                      "TankPrint " + Updates.installed, s.printerTitle, s.queue,
+                      s.deviceState.label,
                       "N-up: \(s.o.up)",
                     ] + s.submission.arguments)
                     .joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8)
@@ -658,6 +659,7 @@ struct StudioView: View {
       }.formStyle(.grouped)
     default:
       Form {
+        UpdateSection(s: s)
         Section("Language / 语言") {
           Picker(tr("Interface language"), selection: $s.language) {
             Text(tr("System default")).tag(AppLanguage.system)

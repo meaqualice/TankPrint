@@ -1,0 +1,60 @@
+name: "问题报告 / Bug report"
+description: "报告安装、文档转换、排版或打印问题。Report an installation, conversion, layout or printing problem."
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **公开仓库 / Public repository**
+
+        请隐去文件名、路径、队列名称、设备地址、序列号和文档内容。不要直接上传原稿或完整诊断记录。
+        Remove filenames, paths, queue names, device addresses, serial numbers and document content. Use a synthetic sample and redact screenshots and logs.
+  - type: input
+    id: versions
+    attributes:
+      label: "TankPrint 与 macOS 版本 / TankPrint and macOS versions"
+      placeholder: "TankPrint 0.6.1 · macOS 15 · Apple Silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "问题位置 / Area"
+      options:
+        - "安装或更新 / Installation or update"
+        - "导入或 DOCX 转换 / Import or DOCX conversion"
+        - "选页、排版或预览 / Selection, layout or preview"
+        - "导出 PDF / PDF export"
+        - "打印机、双面或队列 / Printer, duplex or queue"
+        - "其他 / Other"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "复现步骤 / Steps to reproduce"
+      description: "尽量使用内置 32 页样稿。Try the built-in 32-page sample."
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: "预期和实际结果 / Expected and actual results"
+      description: "请注明是预览、导出、队列还是实际出纸。Distinguish preview, export, queue status and physical output."
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: "相关设置 / Relevant settings"
+      description: "仅填写相关的型号、连接方式、纸张、双面方式或 DOCX 引擎。Include only the relevant model, connection type, paper, duplex mode or DOCX engine."
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "隐私 / Privacy"
+      options:
+        - label: "已检查正文和附件并移除敏感信息。I checked the report and attachments for private data."
+          required: true

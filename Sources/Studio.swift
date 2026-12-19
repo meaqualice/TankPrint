@@ -38,6 +38,19 @@ enum Spool {
       report = ""
     }
   }
+  @Published var checkingUpdate = false
+  @Published var latestRelease: StableVersion?
+  @Published var updateFailed = false
+  func checkUpdates() {
+    guard !checkingUpdate else { return }
+    checkingUpdate = true
+    latestRelease = nil
+    updateFailed = false
+    Task {
+      defer { checkingUpdate = false }
+      do { latestRelease = try await Updates.latest() } catch { updateFailed = true }
+    }
+  }
   @Published var printers: [Printer] = []
   @Published private(set) var queue = UserDefaults.standard.string(forKey: "printQueue") ?? ""
   @Published var deviceState: DeviceState = .checking

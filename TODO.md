@@ -1,6 +1,6 @@
 # TankPrint 持续优化清单
 
-基线为 v0.5.0 之后的提交 [0a3f36b](https://github.com/meaqualice/TankPrint/commit/0a3f36b)。以下按建议实施顺序排列，版本号用于讨论，尚未排期。每项完成后勾选，并在对应提交或 PR 中记录验证结果。
+基线为 v0.5.0 之后的提交 [0a3f36b](https://github.com/meaqualice/TankPrint/commit/0a3f36b)。已完成的改动按版本归档。外部条件尚未满足的验收项单独列出。
 
 ## 已完成，保留回归覆盖
 
@@ -43,11 +43,15 @@
 
 详见[拼版与会话回归](Tests/WorkspaceCheck.swift)、[各规格方向及像素检查](Tests/Test.swift)和[使用说明](README.md#拼版和小册子)。本轮使用合成样稿核对拼版 PDF 和模拟打印数据，未进行实体装订或走纸测试。
 
-## 发布与维护 · 可和功能迭代并行
+## 发布与维护 · v0.6.1
 
-- [ ] **文档**。补英文 README、真实应用截图和 GitHub 问题模板。模板提示隐去文件名及设备地址。
+- [x] **文档**。补充[英文 README](README.en.md)、[中英文实机截图](docs/screenshots)及[问题与功能建议模板](.github/ISSUE_TEMPLATE)。模板提示隐去文件名、路径、队列和设备地址。
 - [x] **自动发布**。[版本标签触发测试](.github/workflows/release.yml)、构建 arm64 与 x86_64 通用应用、验证架构、打包并生成 SHA-256 校验和。检查通过后创建草稿 Release，下载复核后手动发布。
-- [ ] **安装与更新**。制作 DMG，增加应用内版本检查。具备 Developer ID 证书后完成签名、公证和全新安装验证。
+- [x] **安装与更新**。提供可拖入「应用程序」的 DMG 和通用版 ZIP，支持[手动检查 GitHub 稳定版](Sources/Updates.swift)。已增加[版本检查测试](Tests/UpdateCheck.swift)和[安装包验证脚本](Tools/verify-release.sh)，覆盖只读挂载、隔离复制、架构、临时签名和包内容一致性。
+
+### 待具备 Apple 发布凭据后验收
+
+- [ ] **Developer ID 签名、公证与全新系统安装**。当前无可用 Developer ID Application 签名身份或公证凭据。取得后对发布构建签名并公证，验证公证票据，在未安装过 TankPrint 的 Mac 上从公开发布页下载、安装和首次启动。v0.6.1 的隔离复制检查未覆盖这项验收。
 
 ## 验收约定
 

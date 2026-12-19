@@ -348,3 +348,11 @@
 "⌘ select · ⇧ range" = "⌘ select · ⇧ range";
 "Originals" = "Pages";
 "Sheets" = "Sides";
+"Software updates" = "Software updates";
+"Installed version" = "Installed version";
+"Check for Updates…" = "Check for Updates…";
+"View TankPrint %@ on GitHub" = "View TankPrint %@ on GitHub";
+"Up to date. Latest stable version: %@" = "Up to date. Latest stable version: %@";
+"Could not check for updates. Try again later." = "Could not check for updates. Try again later.";
+"Open GitHub Releases" = "Open GitHub Releases";
+"Checks GitHub only when requested. Download and install updates manually." = "Checks GitHub only when requested. Download and install updates manually.";

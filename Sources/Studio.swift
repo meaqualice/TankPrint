@@ -1,82 +1,224 @@
+import Combine
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum Spool {
-  static func run(_ executable: String, _ args: [String], operation: BlockOperation? = nil) throws
-    -> String
-  {
-    if operation?.isCancelled == true { throw CancellationError() }
-    let p = Process()
-    let pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/" + executable)
-    p.arguments = args
-    p.standardOutput = pipe
-    p.standardError = pipe
-    p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin"]
-    try p.run()
-    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-    timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
-    timer.setEventHandler {
-      if operation?.isCancelled == true && p.isRunning { p.terminate() }
-    }
-    timer.resume()
-    defer { timer.cancel() }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    if operation?.isCancelled == true { throw CancellationError() }
-    let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0 else {
-      throw Problem(text.isEmpty ? tr("Printing service unavailable") : text)
-    }
-    return text
-  }
-
-}
-
+// SwiftUI facade. Owns the window lifecycle and translates UI intents into
+// document edits, device changes or immutable submissions to the job manager.
 @MainActor final class Studio: ObservableObject {
-  weak var peer: Studio?
   weak var sceneWindow: NSWindow?
   var independent = false
   var pendingImports = [[URL]]()
-  @Published var thumbnails = false
-  @Published var showLargePreview = false
-  struct PageAnchor {
-    let document: UUID
-    let page: Int
+  let context: WorkspaceContext
+  let document: DocumentSession
+  let device: PrinterSession
+  let jobs: PrintJobManager
+  private let activity = WindowActivity()
+  private var observations = Set<AnyCancellable>()
+  typealias ImportBatch = DocumentSession.ImportBatch
+
+  convenience init(
+    recovery: RecoveryStore = .live, initialQueue: String? = nil,
+    context: WorkspaceContext? = nil,
+    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
+    send: ((Submission, URL) throws -> Int32)? = nil,
+    transport: PrintTransport = .live,
+    control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
+  ) {
+    self.init(
+      recovery: recovery, initialQueue: initialQueue, context: context ?? WorkspaceContext(),
+      service: QueueService(readJobs: readJobs, send: send, transport: transport, control: control))
   }
-  private var anchor: PageAnchor?
-  var selectionAnchor: Int? {
-    get {
-      guard let anchor else { return nil }
-      var start = 0
-      for doc in docs {
-        if doc.id == anchor.document {
-          return anchor.page < doc.document.pageCount ? start + anchor.page : nil
-        }
-        start += doc.document.pageCount
-      }
-      return nil
+
+  init(
+    recovery: RecoveryStore, initialQueue: String? = nil, context: WorkspaceContext,
+    service: QueueService
+  ) {
+    self.context = context
+    let settings = context.settings
+    let device = PrinterSession(
+      service: service, initialQueue: initialQueue, defaults: settings.defaults)
+    self.device = device
+    document = DocumentSession(settings: settings, selectedQueue: { device.queue })
+    jobs = PrintJobManager(
+      recovery: recovery, service: service, reservations: context.reservations,
+      activity: activity)
+    context.register(document)
+    for changes in [
+      settings.objectWillChange, activity.objectWillChange, device.objectWillChange,
+      document.objectWillChange, jobs.objectWillChange,
+    ] {
+      changes.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observations)
     }
-    set {
-      anchor = nil
-      guard var page = newValue, page >= 0 else { return }
-      for doc in docs {
-        if page < doc.document.pageCount {
-          anchor = PageAnchor(document: doc.id, page: page)
-          return
-        }
-        page -= doc.document.pageCount
-      }
-    }
+    settings.$language.dropFirst().sink { [weak self] _ in self?.note = "" }.store(
+      in: &observations)
+    o = visiblePresets.first { $0.name == defaultName }?.settings ?? Options()
   }
-  @Published var language = AppLanguage.current {
-    didSet {
-      UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.key)
-      if let peer, peer.language != language { peer.language = language }
-      note = ""
-    }
+
+  // Keep existing bindings stable without mirroring published state.
+  var language: AppLanguage {
+    get { context.settings.language }
+    set { context.settings.language = newValue }
   }
+  var engine: DocumentEngine {
+    get { context.settings.engine }
+    set { context.settings.engine = newValue }
+  }
+  var presets: [Preset] {
+    get { context.settings.presets }
+    set { context.settings.presets = newValue }
+  }
+  var defaultName: String {
+    get { context.settings.defaultName }
+    set { context.settings.defaultName = newValue }
+  }
+  var busy: Bool {
+    get { activity.busy }
+    set { activity.busy = newValue }
+  }
+  var note: String {
+    get { activity.note }
+    set { activity.note = newValue }
+  }
+  var error: String {
+    get { activity.error }
+    set { activity.error = newValue }
+  }
+  var showCalibration: Bool {
+    get { activity.showCalibration }
+    set { activity.showCalibration = newValue }
+  }
+  var trialQueue: String? {
+    get { activity.trialQueue }
+    set { activity.trialQueue = newValue }
+  }
+  var printers: [Printer] {
+    get { device.printers }
+    set { device.printers = newValue }
+  }
+  var deviceState: DeviceState {
+    get { device.deviceState }
+    set { device.deviceState = newValue }
+  }
+  var adjustment: String {
+    get { device.adjustment }
+    set { device.adjustment = newValue }
+  }
+  var queue: String { device.queue }
+  var printer: Printer? { device.printer }
+  var printerTitle: String { device.printerTitle }
+  var capabilities: PrinterCapabilities { device.capabilities }
+  var refreshing: Bool { device.refreshing }
+  var readingCapabilities: Bool { device.readingCapabilities }
+  var docs: [Source] {
+    get { document.docs }
+    set { document.docs = newValue }
+  }
+  var o: Options {
+    get { document.o }
+    set { document.o = newValue }
+  }
+  var index: Int {
+    get { document.index }
+    set { document.index = newValue }
+  }
+  var copies: Int {
+    get { document.copies }
+    set { document.copies = newValue }
+  }
+  var tab: Int {
+    get { document.tab }
+    set { document.tab = newValue }
+  }
+  var quick: Bool {
+    get { document.quick }
+    set { document.quick = newValue }
+  }
+  var advanced: Bool {
+    get { document.advanced }
+    set { document.advanced = newValue }
+  }
+  var pageMode: PageMode {
+    get { document.pageMode }
+    set { document.pageMode = newValue }
+  }
+  var rangeText: String {
+    get { document.rangeText }
+    set { document.rangeText = newValue }
+  }
+  var boundary: Bool {
+    get { document.boundary }
+    set { document.boundary = newValue }
+  }
+  var zoom: Double {
+    get { document.zoom }
+    set { document.zoom = newValue }
+  }
+  var thumbnails: Bool {
+    get { document.thumbnails }
+    set { document.thumbnails = newValue }
+  }
+  var showLargePreview: Bool {
+    get { document.showLargePreview }
+    set { document.showLargePreview = newValue }
+  }
+  var importReview: ImportBatch? {
+    get { document.importReview }
+    set { document.importReview = newValue }
+  }
+  var calibration: FeedProfile? { document.calibration }
+  var reverse: Bool { document.reverse }
+  var counts: [Int] { document.counts }
+  var faces: [Face] { document.faces }
+  var focus: Face? { document.focus }
+  var plan: Plan { document.plan }
+  var only: Bool { document.only }
+  var total: Int { document.total }
+  var rangeError: String? { document.rangeError }
+  var chosen: IndexSet? { document.chosen }
+  var canPrint: Bool { document.canPrint }
+  var isBack: Bool { document.isBack }
+  var summary: String { document.summary }
+  var previewCache: PreviewCache { document.previewCache }
+  var hasDraft: Bool { document.hasDraft }
+  var selectionAnchor: Int? { document.selectionAnchor }
+  var planBuilds: Int { document.planBuilds }
+  var focusedPages: IndexSet { document.focusedPages }
+  var includedPages: IndexSet { document.includedPages }
+  var recovery: RecoveryStore { jobs.recovery }
+  var history: [TrackedJob] { jobs.history }
+  var back: PendingBack? { jobs.back }
+  var frontJob: TrackedJob? { jobs.frontJob }
+  var backJob: TrackedJob? { jobs.backJob }
+  var backJobID: UUID? { jobs.backJobID }
+  var backConflict: Bool { jobs.backConflict }
+  var damagedRecovery: Bool { jobs.damagedRecovery }
+  var uncertainBack: Bool { jobs.uncertainBack }
+  var progress: Double { jobs.progress }
+
+  func saveCalibration(_ profile: FeedProfile, for id: String) {
+    context.settings.saveCalibration(profile, for: id)
+  }
+  func previewRequests() -> [PreviewRequest] { document.previewRequests() }
+  func selectPage(_ n: Int, command: Bool = false, shift: Bool = false, exclude: Bool = false) {
+    document.selectPage(n, command: command, shift: shift, exclude: exclude)
+  }
+  func jump(to page: Int) { document.jump(to: page) }
+  func turn(_ delta: Int) { document.turn(delta) }
+  func magnify(_ delta: Double) { document.magnify(delta) }
+  func editQueue(_ change: (inout [Source]) -> Void) { document.editQueue(change) }
+
+  func pollJobs() async { await jobs.pollJobs() }
+  func refreshJobs(manual: Bool = false) async { await jobs.refreshJobs(manual: manual) }
+  func applyJobStates(_ results: [String: [Int32: JobState]], to ids: Set<UUID>) {
+    jobs.applyJobStates(results, to: ids)
+  }
+  func control(_ action: JobAction, _ id: UUID) { jobs.control(action, id) }
+  func canReleaseLocal(_ id: UUID) -> Bool { jobs.canReleaseLocal(id) }
+  func forgetRetry(_ id: UUID) { jobs.forgetRetry(id) }
+  func retry(_ id: UUID) { jobs.retry(id) }
+  func discardBack() { jobs.discardBack() }
+
   @Published var checkingUpdate = false
   @Published var latestRelease: StableVersion?
   @Published var updateFailed = false
@@ -90,44 +232,9 @@ enum Spool {
       do { latestRelease = try await Updates.latest() } catch { updateFailed = true }
     }
   }
-  private var printerRevision = 0
-  @Published var printers: [Printer] = [] {
-    didSet {
-      if oldValue.first(where: { $0.id == queue }) != printer { printerRevision += 1 }
-    }
-  }
-  @Published private(set) var queue = UserDefaults.standard.string(forKey: "printQueue") ?? ""
-  @Published var deviceState: DeviceState = .checking
-  @Published var refreshing = false
-  private var generation = 0
-  @Published private(set) var capabilities = PrinterCapabilities()
-  @Published private(set) var readingCapabilities = false
-  @Published var adjustment = ""
-  func applySettings(_ settings: Options) {
-    guard !readingCapabilities else {
-      o = settings
-      return
-    }
-    let adjusted = capabilities.adjusted(settings)
-    let changed =
-      ((settings.stock != nil || settings.paper != 0)
-        && settings.selectedPaper.id != adjusted.selectedPaper.id)
-      || settings.duplex != adjusted.duplex || settings.color != adjusted.color
-      || settings.quality != adjusted.quality || settings.medium >= 3
-      || (settings.medium > 0 && adjusted.mediaType == "")
-      || (settings.mediaType != nil && settings.mediaType != adjusted.mediaType)
-      || (settings.dpi != nil && settings.dpi != adjusted.dpi)
-      || (settings.resolution != 0 && adjusted.dpi == nil)
-      || settings.feed != adjusted.feed || settings.optimize != adjusted.optimize
-      || settings.intent != adjusted.intent
-    adjustment =
-      changed ? tr("Some settings were adjusted for this printer. Review before printing.") : ""
-    o = adjusted
-  }
+  func applySettings(_ settings: Options) { o = device.adjusted(settings) }
   func installCapabilities(_ profile: PrinterCapabilities) {
-    readingCapabilities = false
-    if capabilities != profile { printerRevision += 1 }
-    capabilities = profile
+    device.installCapabilities(profile)
     applySettings(o)
     if copies > profile.maxCopies {
       copies = profile.maxCopies
@@ -139,8 +246,6 @@ enum Spool {
       queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration,
       identity: printer?.identity)
   }
-  var printer: Printer? { printers.first { $0.id == queue } }
-  var printerTitle: String { printer?.title ?? tr("No printer selected") }
   var canSubmit: Bool {
     importReview == nil && !damagedRecovery && !readingCapabilities && canPrint
       && printer?.available == true
@@ -149,290 +254,23 @@ enum Spool {
   }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
-    if queue != id { capabilities = PrinterCapabilities() }
-    queue = id
-    UserDefaults.standard.set(id, forKey: "printQueue")
+    device.select(id)
     note = ""
     refreshPrinters()
   }
-  private let transport: PrintTransport
-  private var refreshTask: Task<Void, Never>?
-  func cancelRefresh() {
-    generation += 1
-    refreshTask?.cancel()
-    refreshTask = nil
-    refreshing = false
-    if readingCapabilities {
-      readingCapabilities = false
-      deviceState = .unknown
-    }
-  }
-
+  func cancelRefresh() { device.cancelRefresh() }
   func refreshPrinters(automatic: Bool = false, seconds: Double = 12) {
-    if automatic && (refreshing || showCalibration) { return }
-    cancelRefresh()
-    let request = generation
-    let lookup = transport
-    refreshing = true
-    if !automatic {
-      deviceState = .checking
-      readingCapabilities = true
-      adjustment = ""
-    }
-    refreshTask = Task {
-      defer {
-        if request == generation {
-          refreshing = false
-          readingCapabilities = false
-          refreshTask = nil
-        }
-      }
-      do {
-        let list = try await BackgroundRead.run(seconds: seconds) { _ in lookup.list() }
-        guard request == generation else { return }
-        if queue.isEmpty { queue = Printer.preferred(list, saved: "") }
-        printers = list
-        guard let selected = printer else {
-          deviceState = .unknown
-          installCapabilities(PrinterCapabilities())
-          return
-        }
-        let (state, profile) = try await BackgroundRead.run(seconds: seconds) { _ in
-          lookup.inspect(selected)
-        }
-        guard request == generation, selected.id == queue else { return }
-        deviceState = state
-        if automatic && (busy || back != nil) { return }
-        if !automatic || capabilities != profile { installCapabilities(profile) }
-      } catch is CancellationError {
-      } catch {
-        guard request == generation else { return }
-        deviceState = .unknown
-        adjustment = error.localizedDescription
-      }
-    }
+    guard !automatic || !showCalibration else { return }
+    device.refresh(
+      automatic: automatic, seconds: seconds,
+      canAdjust: { [weak self] in
+        guard let self else { return false }
+        return !self.busy && self.back == nil
+      }, apply: { [weak self] in self?.installCapabilities($0) })
   }
-  @Published var engine =
-    DocumentEngine(rawValue: UserDefaults.standard.string(forKey: "docxEngine") ?? "") ?? .word
-  {
-    didSet {
-      UserDefaults.standard.set(engine.rawValue, forKey: "docxEngine")
-      if let peer, peer.engine != engine { peer.engine = engine }
-    }
-  }
-  @Published var docs = [Source]()
-  @Published var o = Options() {
-    didSet {
-      if only && o.booklet {
-        let n = index
-        pageMode = .ranges
-        rangeText = String(n + 1)
-      }
-      guard !only, oldValue.up != o.up || oldValue.layout.mode != o.layout.mode else { return }
-      let previous = Plan(counts: counts, options: oldValue, selection: chosen).faces
-      guard previous.indices.contains(index), let anchor = previous[index].pages.first else {
-        index = 0
-        return
-      }
-      index = faces.firstIndex { $0.doc == previous[index].doc && $0.pages.contains(anchor) } ?? 0
-    }
-  }
-  @Published var index = 0
-  @Published var copies = 1
-  @Published var tab = 0
-  @Published var quick = false
-  @Published var advanced = false
-  @Published var pageMode: PageMode = .all {
-    didSet {
-      index = 0
-      selectionAnchor = nil
-    }
-  }
-  @Published var rangeText = "" {
-    didSet {
-      index = 0
-      selectionAnchor = nil
-    }
-  }
-  var only: Bool { pageMode == .single }
-  var total: Int { counts.reduce(0, +) }
-  private struct RangeKey: Equatable {
-    let text: String
-    let total: Int
-    let language: String
-  }
-  private var parsed: (RangeKey, IndexSet, String?)?
-  private var parsedRange: (RangeKey, IndexSet, String?) {
-    let key = RangeKey(text: rangeText, total: total, language: language.code)
-    if let parsed, parsed.0 == key { return parsed }
-    let result: (RangeKey, IndexSet, String?)
-    do { result = (key, try PageRanges.parse(rangeText, total: key.total), nil) } catch {
-      result = (key, IndexSet(), error.localizedDescription)
-    }
-    parsed = result
-    return result
-  }
-  var rangeError: String? { pageMode == .ranges && !docs.isEmpty ? parsedRange.2 : nil }
-  var chosen: IndexSet? { pageMode == .ranges ? parsedRange.1 : nil }
-  var canPrint: Bool { o.valid && o.fitsGrid && !docs.isEmpty && rangeError == nil && focus != nil }
-  var isBack: Bool {
-    let list = faces
-    guard list.indices.contains(index) else { return false }
-    var start = 0
-    var end = index
-    while start < end {
-      let mid = (start + end) / 2
-      if list[mid].doc < list[index].doc { start = mid + 1 } else { end = mid }
-    }
-    return (index - start) % 2 == 1
-  }
-  @Published var boundary = false
-  @Published var zoom = 1.0
-  @Published var note = ""
-  @Published var error = ""
-  @Published var history = [TrackedJob]()
   @Published var showFiles = false
   @Published var savePreset = false
   @Published var confirm = false
-  @Published var busy = false
-  @Published var back: PendingBack?
-  var frontJob: TrackedJob? { history.first { $0.id == back?.frontID } }
-  @Published private(set) var backJobID: UUID?
-  var backJob: TrackedJob? { history.first { $0.id == backJobID } }
-  @Published private(set) var backConflict = false
-  private var dispatching: BackDispatch?
-  private var preparingQueue: String?
-  // Canceling a retry cannot rule out delivery of a previous, unacknowledged attempt.
-  private var priorBackAttempt = false
-  private var reservedQueue: String? {
-    back?.request.queue ?? preparingQueue ?? (damagedRecovery ? recovery.queueHint : nil)
-  }
-
-  // Both windows run on the main actor. Reserve before the first suspension.
-  private func reserve(_ queue: String) -> Bool {
-    if let peer,
-      peer.reservedQueue?.caseInsensitiveCompare(queue) == .orderedSame
-        || (peer.damagedRecovery && peer.reservedQueue == nil)
-    {
-      error = tr("The other window is using %@. Finish or discard that job first.", queue)
-      return false
-    }
-    preparingQueue = queue
-    busy = true
-    return true
-  }
-
-  private func releasePreparation() {
-    preparingQueue = nil
-    busy = false
-  }
-
-  private var lastPoll = Date.distantPast
-  func pollJobs() async {
-    let now = Date()
-    guard now.timeIntervalSince(lastPoll) >= 2 else { return }
-    lastPoll = now
-    await refreshJobs()
-  }
-  private var checkingJobs = false
-  func refreshJobs(manual: Bool = false) async {
-    guard !checkingJobs else { return }
-    let active = history.filter { $0.number > 0 && ($0.polling || (manual && !$0.state.terminal)) }
-    guard !active.isEmpty else { return }
-    checkingJobs = true
-    defer { checkingJobs = false }
-    let read = readJobs
-    let snapshot: QueueSnapshot
-    do {
-      snapshot = try await BackgroundRead.run(seconds: 12) { _ in read(active) }
-    } catch is CancellationError { return } catch {
-      if manual { self.error = error.localizedDescription }
-      return
-    }
-    // A new submission may have arrived while CUPS was responding.
-    let ids = Set(active.map { $0.id })
-    for i in history.indices where ids.contains(history[i].id) {
-      history[i].detail = snapshot.details[history[i].id]
-    }
-    applyJobStates(snapshot.states, to: ids)
-  }
-  func applyJobStates(_ results: [String: [Int32: JobState]], to ids: Set<UUID>) {
-
-    for i in history.indices where ids.contains(history[i].id) {
-      let job = history[i]
-      history[i].update(results[job.queue]?[job.number])
-    }
-    guard let front = frontJob else { return }
-    if !front.state.allowsBack && ids.contains(front.id) {
-      let stopped = dispatching?.cancelBeforeSend() ?? false
-      let alreadyStarted = stopped ? priorBackAttempt : (uncertainBack || backJobID != nil)
-      if alreadyStarted && front.state != .submitted {
-        markConflict()
-      } else if front.state.terminal {
-        clearRecovery()
-        back = nil
-        uncertainBack = false
-        note = tr("Backs not sent")
-        error = tr("Front job failed or was canceled. Backs were not sent.")
-      }
-    }
-    if backConflict { return }
-    if backJob?.state == .completed {
-      if let i = history.firstIndex(where: { $0.id == front.id }) { history[i].retry = nil }
-      clearRecovery()
-      backJobID = nil
-      back = nil
-      uncertainBack = false
-    }
-  }
-
-  private func markConflict() {
-    guard !backConflict else { return }
-    backConflict = true
-    uncertainBack = true
-    error = tr("Front status changed after back submission began. Check both jobs and the output.")
-    if let i = history.firstIndex(where: { $0.id == back?.frontID }) { history[i].retry = nil }
-    attempt {
-      var saved = try recovery.read()
-      saved.conflict = true
-      try recovery.save(saved)
-    }
-  }
-  @Published var presets = Preset.standard {
-    didSet {
-      UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "presets")
-      if let peer, peer.presets != presets { peer.presets = presets }
-    }
-  }
-  @Published var defaultName = "日常文档" {
-    didSet {
-      UserDefaults.standard.set(defaultName, forKey: "defaultName")
-      if let peer, peer.defaultName != defaultName { peer.defaultName = defaultName }
-    }
-  }
-  let previewCache = PreviewCache()
-  func previewRequests() -> [PreviewRequest] {
-    let list = faces
-    return [index, index - 1, index + 1].compactMap { i in
-      guard list.indices.contains(i) else { return nil }
-      let f = list[i]
-      let cells =
-        only && o.layout.mode == .repeatPage ? Array(repeating: f.cells[0], count: o.up) : f.cells
-      return PreviewRequest(docs[f.doc], cells, o, rotate: f.rotate)
-    }
-  }
-  private let legacyReverse: Bool
-  @Published private var calibrations = [String: FeedProfile]()
-  @Published var showCalibration = false
-  @Published var trialQueue: String?
-  var calibration: FeedProfile? { calibrations[queue] }
-  var reverse: Bool { calibration?.reverse ?? legacyReverse }
-  func saveCalibration(_ profile: FeedProfile, for id: String) {
-    guard !id.isEmpty else { return }
-    calibrations[id] = profile
-    peer?.calibrations[id] = profile
-    UserDefaults.standard.set(try? JSONEncoder().encode(calibrations), forKey: "feedProfiles")
-  }
   func startTrial() {
     guard !busy, back == nil, printer?.available == true, deviceState != .refusing,
       !damagedRecovery, !readingCapabilities, !confirm
@@ -447,7 +285,7 @@ enum Spool {
       let request = Submission(
         queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true,
         identity: printer?.identity)
-      prepare(job, request, [sample])
+      jobs.prepare(job, request, [sample])
     }
   }
   func loadChart() {
@@ -487,91 +325,11 @@ enum Spool {
       }
     }
   }
-  let readJobs: ([TrackedJob]) -> QueueSnapshot
-  init(
-    recovery: RecoveryStore = .live, initialQueue: String? = nil,
-    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
-    send: ((Submission, URL) throws -> Int32)? = nil,
-    transport: PrintTransport = .live,
-    control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
-  ) {
-    legacyReverse = UserDefaults.standard.object(forKey: "reverse") as? Bool ?? true
-    self.readJobs = readJobs
-    self.transport = transport
-    self.recovery = recovery
-    self.sendFile = { job, file, gate in
-      if let send {
-        guard gate?.begin() != false else { throw SubmissionBlock.canceled }
-        return try send(job, file)
-      }
-      return try job.send(file, via: transport, gate: gate)
-    }
-    self.controlJob = control
-    if let initialQueue { queue = initialQueue }
-    let d = UserDefaults.standard
-    if let data = d.data(forKey: "presets"),
-      let list = try? JSONDecoder().decode([Preset].self, from: data), !list.isEmpty,
-      list.allSatisfy({ $0.settings.valid })
-    {
-      presets = list
-    }
-    defaultName = d.string(forKey: "defaultName") ?? "日常文档"
-    if let data = d.data(forKey: "feedProfiles"),
-      let saved = try? JSONDecoder().decode([String: FeedProfile].self, from: data)
-    {
-      calibrations = saved
-    }
-    o = visiblePresets.first { $0.name == defaultName }?.settings ?? Options()
-    restoreBack()
-  }
-  var counts: [Int] { docs.map { $0.document.pageCount } }
-  private struct PlanKey: Equatable {
-    let documents: [UUID], counts: [Int]
-    let options: Options
-    let selected: IndexSet?
-    let single, reverse, rotate: Bool
-    let copies: Int
-  }
-  // One full imposition per session. Single-page navigation still shows all
-  // originals, while its small print plan contains only the chosen page.
-  private var lastPlan: (PlanKey, Plan, [Face])?
-  private(set) var planBuilds = 0
-  private var imposition: (PlanKey, Plan, [Face]) {
-    var layout = o
-    if only {
-      layout.layout.mode = .grid
-      layout.up = 1
-    }
-    let key = PlanKey(
-      documents: docs.map(\.id), counts: counts, options: layout,
-      selected: chosen, single: only, reverse: reverse, rotate: calibration?.rotate ?? false,
-      copies: copies)
-    if let lastPlan, lastPlan.0 == key { return lastPlan }
-    let value = Plan(
-      counts: key.counts, options: layout, copies: copies,
-      reverse: reverse, rotateBack: key.rotate, selection: key.selected)
-    planBuilds += 1
-    let result = (key, value, only ? value.faces : value.previewFaces)
-    lastPlan = result
-    return result
-  }
-  var faces: [Face] { imposition.2 }
-  var focus: Face? {
-    let f = faces
-    return f.indices.contains(index) ? f[index] : nil
-  }
-  var plan: Plan {
-    if !only { return imposition.1 }
-    let selected = focus.map { ($0.doc, $0.pages[0]) }
-    return Plan(
-      counts: counts, options: o, copies: copies, current: selected,
-      reverse: reverse, rotateBack: calibration?.rotate ?? false)
-  }
   var reviewInputs: ReviewInputs {
     ReviewInputs(
       job: submission, documents: docs.map(\.id), counts: counts, mode: pageMode,
       range: rangeText, current: only ? index : nil, reverse: reverse, printer: printer,
-      revision: printerRevision, state: deviceState, adjustment: adjustment,
+      revision: device.printerRevision, state: deviceState, adjustment: adjustment,
       rangeError: rangeError, checking: readingCapabilities, language: language.code)
   }
 
@@ -585,7 +343,7 @@ enum Spool {
       error = tr("The print plan changed. Review it again before printing.")
       return
     }
-    prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
+    jobs.prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
   }
 
   var selection: String {
@@ -594,84 +352,34 @@ enum Spool {
     }
     return visiblePresets.first { capabilities.adjusted($0.settings) == o }?.name ?? ""
   }
-  var summary: String {
-    if let chosen {
-      return tr(
-        "Selected pages: %@ · Copies: %@ · Sheets: %@", chosen.count, copies, plan.sheets)
-    }
-    return tr(
-      "Files: %@ · Copies: %@ · Sheets: %@", only ? 1 : docs.count, copies, plan.sheets)
-  }
   func attempt(_ block: () throws -> Void) {
-    do { try block() } catch { self.error = error.localizedDescription }
+    activity.attempt(block)
   }
   func copyDraft(from source: Studio) {
     guard idle, docs.isEmpty else { return }
-    docs = source.docs
-    cancelRefresh()
-    queue = source.queue
-    deviceState = source.deviceState
-    printers = source.printers
-    capabilities = source.capabilities
-    o = source.o
-    pageMode = source.pageMode
-    rangeText = source.rangeText
-    index = source.index
-    anchor = source.anchor
-    copies = source.copies
-    zoom = source.zoom
-    advanced = source.advanced
-    boundary = source.boundary
-    quick = true
+    device.copySelection(from: source.device)
+    document.copyDraft(from: source.document)
   }
-  private struct Draft {
-    let docs: [Source], options: Options, mode: PageMode, range: String
-    let index: Int, copies: Int, zoom: Double, quick: Bool, tab: Int, queue: String
-    let boundary: Bool, advanced: Bool, thumbnails: Bool
-    let anchor: PageAnchor?
-  }
-  private var drafts = [Draft]()
-  var hasDraft: Bool { !drafts.isEmpty }
+
   func leaveQuick() {
     guard !busy, back == nil else { return }
-    if let draft = drafts.popLast() {
-      docs = draft.docs
-      pageMode = .all
-      o = draft.options
-      pageMode = draft.mode
-      rangeText = draft.range
-      index = draft.index
-      anchor = draft.anchor
-      copies = draft.copies
-      zoom = draft.zoom
-      boundary = draft.boundary
-      advanced = draft.advanced
-      thumbnails = draft.thumbnails
-      tab = draft.tab
-      quick = draft.quick
-      if !draft.queue.isEmpty && queue != draft.queue {
-        // Restore even a missing printer so we cannot silently redirect the original job.
-        queue = draft.queue
-        capabilities = PrinterCapabilities()
-        UserDefaults.standard.set(queue, forKey: "printQueue")
+    if let id = document.restoreDraft() {
+      if !id.isEmpty && queue != id {
+        // Never redirect a draft silently when the saved queue is missing.
+        device.select(id)
         refreshPrinters()
       } else if printer != nil {
         applySettings(o)
       }
-    } else {
-      quick = false
-      tab = 0
     }
     note = ""
   }
 
-  struct ImportBatch: Identifiable {
-    let id = UUID()
-    let sources: [Source]
-    let failures: [String]
-    let external: Bool
+  private func accept(_ added: [Source], external: Bool) {
+    guard !added.isEmpty else { return }
+    document.accept(added, external: external, independent: independent, queue: queue)
+    note = ""
   }
-  @Published var importReview: ImportBatch?
 
   func resolveImport(_ batch: ImportBatch, includeSuccessful: Bool) {
     guard batch.id == importReview?.id else { return }
@@ -780,76 +488,6 @@ enum Spool {
       }
     }
   }
-  private func accept(_ added: [Source], external: Bool) {
-    guard !added.isEmpty else { return }
-    // A print-dialog job must never include earlier documents.
-    if external || (quick && !independent) {
-      if !docs.isEmpty {
-        drafts.append(
-          Draft(
-            docs: docs, options: o, mode: pageMode, range: rangeText, index: index, copies: copies,
-            zoom: zoom, quick: quick, tab: tab, queue: queue, boundary: boundary,
-            advanced: advanced, thumbnails: thumbnails, anchor: anchor))
-      }
-      docs = added
-      quick = true
-    } else if !docs.isEmpty {
-      editQueue { $0 += added }
-      tab = 0
-      note = ""
-      return
-    } else {
-      docs = added
-    }
-    tab = 0
-    index = 0
-    pageMode = .all
-    rangeText = ""
-    copies = 1
-    note = ""
-  }
-  // Preserve the same source pages when the user reorders files in the queue.
-  func editQueue(_ change: (inout [Source]) -> Void) {
-    let oldAnchor = self.anchor
-    let oldDocs = docs
-    let selected = chosen
-    let anchor = focus
-    var updated = docs
-    change(&updated)
-    docs = updated
-    index = 0
-    if let selected {
-      var starts = [UUID: Int]()
-      var start = 0
-      for doc in oldDocs {
-        starts[doc.id] = start
-        start += doc.document.pageCount
-      }
-      var kept = [Int]()
-      var base = 0
-      for doc in updated {
-        let length = doc.document.pageCount
-        if let old = starts[doc.id] {
-          for i in 0..<length where selected.contains(old + i) { kept.append(base + i) }
-        }
-        base += length
-      }
-      rangeText = PageRanges.label(kept)
-    }
-    if let oldAnchor, updated.contains(where: { $0.id == oldAnchor.document }) {
-      self.anchor = oldAnchor
-    } else {
-      self.anchor = nil
-    }
-    if let anchor, let first = anchor.pages.first,
-      let source = updated.firstIndex(where: { $0.id == oldDocs[anchor.doc].id })
-    {
-      index = faces.firstIndex { $0.doc == source && $0.pages.contains(first) } ?? 0
-    } else if only && !updated.isEmpty {
-      pageMode = .ranges
-      rangeText = ""
-    }
-  }
   func open() {
     let p = NSOpenPanel()
     p.allowedContentTypes = [
@@ -928,16 +566,10 @@ enum Spool {
 
     }
   }
-  private var sourceURLs: [URL] {
-    var urls = docs.compactMap(\.originalURL)
-    urls += drafts.flatMap { $0.docs.compactMap(\.originalURL) }
-    urls += importReview?.sources.compactMap(\.originalURL) ?? []
-    return urls
-  }
   var exportPlan: PDFExport {
     PDFExport(
       docs: docs, faces: plan.faces, options: o,
-      protected: sourceURLs + (peer?.sourceURLs ?? []))
+      protected: context.protectedURLs)
   }
 
   @Published private(set) var exportTask: Task<Void, Never>?
@@ -984,7 +616,7 @@ enum Spool {
           }
         }
         try Task.checkCancellation()
-        guard export.protected == sourceURLs + (peer?.sourceURLs ?? []) else {
+        guard export.protected == context.protectedURLs else {
           throw PDFExport.Conflict.original
         }
         // Close the cancellation window before the atomic rename.
@@ -1009,129 +641,13 @@ enum Spool {
       }
     }
   }
-  @Published var preparation: Task<PrintFiles, Error>?
-  @Published var progress = 0.0
-  @Published var uncertainBack = false
-  @Published var damagedRecovery = false
-  let recovery: RecoveryStore
-  let sendFile: (Submission, URL, BackDispatch?) throws -> Int32
-  let controlJob: (JobAction, TrackedJob) throws -> Void
-  private var preparationID: UUID?
-
-  private func restoreBack() {
-    guard recovery.exists else { return }
-    do {
-      let (record, files) = try recovery.restore()
-      var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .fronts)
-      if record.front == 0 { front.state = .unknown }
-      history.insert(front, at: 0)
-      back = PendingBack(
-        files: files, frontID: front.id, taskID: record.taskID, request: record.request)
-      backConflict = record.conflict
-      uncertainBack = record.sendingBack || backConflict
-      if let number = record.backNumber {
-        let job = TrackedJob(
-          queue: record.request.queue, number: number, pass: .backs,
-          retry: RetryData(request: record.request, files: files))
-        history.insert(job, at: 0)
-        backJobID = job.id
-      }
-    } catch {
-      damagedRecovery = true
-      self.error = tr(
-        "Saved backs are damaged or from an older version. Check the queue before discarding.")
-    }
-  }
-
-  private func clearRecovery() {
-    do { try recovery.clear() } catch {
-      damagedRecovery = true
-      self.error = error.localizedDescription
-    }
-  }
-
-  func discardBack() {
-    guard !busy else { return }
-    attempt {
-      try recovery.clear()
-      damagedRecovery = false
-      for i in history.indices where history[i].id == back?.frontID || history[i].id == backJobID {
-        history[i].retry = nil
-      }
-      note =
-        uncertainBack || backJobID != nil
-        ? tr("Local recovery discarded. Check the queue.") : tr("Backs not sent")
-      backJobID = nil
-      back = nil
-      backConflict = false
-      uncertainBack = false
-    }
-  }
-
-  func control(_ action: JobAction, _ id: UUID) {
-    guard !busy, let job = history.first(where: { $0.id == id }),
-      job.state.actions.contains(action)
-    else { return }
-    busy = true
-    let execute = controlJob
-    Task {
-      defer { busy = false }
-      do {
-        try await Task.detached { try execute(action, job) }.value
-        await refreshJobs(manual: true)
-      } catch { self.error = error.localizedDescription }
-    }
-  }
-
-  func canReleaseLocal(_ id: UUID) -> Bool {
-    guard let job = history.first(where: { $0.id == id }) else { return false }
-    if id == back?.frontID && backJobID != nil { return false }
-    return job.canRetry
-      || (job.state == .unknown && (job.retry != nil || id == back?.frontID || id == backJobID))
-  }
-
-  func forgetRetry(_ id: UUID) {
-    guard !busy, canReleaseLocal(id), let i = history.firstIndex(where: { $0.id == id }) else {
-      return
-    }
-    if id == backJobID || id == back?.frontID { discardBack() } else { history[i].retry = nil }
-  }
-
-  func retry(_ id: UUID) {
-    guard !busy, !damagedRecovery, !backConflict, back == nil || id == backJobID,
-      let index = history.firstIndex(where: { $0.id == id }),
-      history[index].canRetry, let saved = history[index].retry
-    else { return }
-    let pass = history[index].pass
-    if pass == .backs {
-      guard id == backJobID, let pending = back else { return }
-      sendBack(pending, retrying: id)
-      return
-    }
-    guard reserve(saved.request.queue) else { return }
-    Task {
-      defer { releasePreparation() }
-      do {
-        try await submit(saved, pass: pass)
-        if let i = history.firstIndex(where: { $0.id == id }) { history[i].retry = nil }
-      } catch { self.error = error.localizedDescription }
-    }
-  }
-
-  private func reportProgress(_ id: UUID, _ pass: TrackedJob.Pass, _ done: Int, _ total: Int) {
-    guard preparationID == id else { return }
-    note = tr("%@ · %@ of %@", pass.label, done, total)
-    progress = Double(done) / Double(total)
-  }
-
   func printJob(verified: Bool = false) {
     guard !busy, !damagedRecovery else { return }
-    if let pending = back {
-      guard verified, backJobID == nil, frontJob?.state.allowsBack == true else { return }
-      sendBack(pending)
+    if verified {
+      jobs.submitBack()
       return
     }
-    guard !verified else { return }
+    guard back == nil else { return }
     guard canSubmit else {
       error = tr("Select an available print queue first.")
       return
@@ -1139,196 +655,6 @@ enum Spool {
     printReviewed(reviewSnapshot())
   }
 
-  private func prepare(_ job: Plan, _ request: Submission, _ sources: [Source]) {
-    guard reserve(request.queue) else { return }
-    let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.backs.isEmpty ? .single : .fronts)
-    let id = UUID()
-    preparationID = id
-    progress = 0
-    note = tr("Preparing to print…")
-    let worker = Task.detached(priority: .userInitiated) {
-      for doc in Set(job.faces.map { $0.doc }) {
-        try Task.checkCancellation()
-        try sources[doc].verifyOriginal()
-      }
-      let files = try PrintFiles()
-      for (side, faces, url) in [(pass, job.fronts, files.front), (.backs, job.backs, files.back)]
-      where !faces.isEmpty {
-        try Renderer.write(sources, faces, request.options, to: url) { count in
-          Task { @MainActor in self.reportProgress(id, side, count, faces.count) }
-        }
-      }
-      for doc in Set(job.faces.map { $0.doc }) {
-        try Task.checkCancellation()
-        try sources[doc].verifyOriginal()
-      }
-      return files
-    }
-    preparation = worker
-    Task {
-      defer {
-        releasePreparation()
-        preparation = nil
-        preparationID = nil
-      }
-      do {
-        let files = try await worker.value
-        // Close the cancel window and check the worker in the same main-actor turn.
-        guard !worker.isCancelled else { throw CancellationError() }
-        preparation = nil
-        preparationID = nil
-        try await submit(RetryData(request: request, files: files), pass: pass)
-      } catch is CancellationError {
-        note = tr("Preparation canceled")
-      } catch {
-        self.error = error.localizedDescription
-        note =
-          error is SubmissionBlock
-          ? tr("No job was sent.") : tr("Submission failed. Check the print queue before retrying.")
-      }
-    }
-  }
-
-  private func submit(_ data: RetryData, pass: TrackedJob.Pass) async throws {
-    precondition(pass != .backs)
-    let request = data.request
-    let files = data.files
-    let send = sendFile
-    let store = recovery
-    note = tr("Submitting to CUPS…")
-    var staged: RecoveryStore.Record?
-    if pass == .fronts {
-      staged = try await Task.detached { try store.stage(files, request) }.value
-    }
-    let number: Int32
-    do {
-      number = try await Task.detached { try send(request, files.front, nil) }.value
-    } catch {
-      if pass == .fronts {
-        if error is SubmissionBlock { clearRecovery() } else { restoreBack() }
-      }
-      note =
-        error is SubmissionBlock
-        ? tr("No job was sent.") : tr("Submission failed. Check the print queue before retrying.")
-      throw error
-    }
-    let job = TrackedJob(queue: request.queue, number: number, pass: pass, retry: data)
-    history.insert(job, at: 0)
-    if var record = staged {
-      uncertainBack = false
-      back = PendingBack(files: files, frontID: job.id, taskID: record.taskID, request: request)
-      record.front = number
-      do { try store.save(record) } catch {
-        damagedRecovery = true
-        self.error = error.localizedDescription
-      }
-    }
-    note = tr("Sent to print queue") + " #\(number)"
-  }
-
-  private func sendBack(_ pending: PendingBack, retrying previous: UUID? = nil) {
-    guard !backConflict else { return }
-    guard frontJob?.state.allowsBack == true else {
-      error = tr("Refresh the queue and check the job status.")
-      return
-    }
-    guard reserve(pending.request.queue) else { return }
-    priorBackAttempt = uncertainBack || backJobID != nil
-    let store = recovery
-    let send = sendFile
-    let gate = BackDispatch()
-    dispatching = gate
-    Task {
-      defer {
-        dispatching = nil
-        releasePreparation()
-      }
-      @MainActor func current() -> Bool {
-        back?.taskID == pending.taskID && back?.frontID == pending.frontID
-          && frontJob?.state.allowsBack == true && backJobID == previous && !backConflict
-      }
-      guard current() else { return }
-      let original: RecoveryStore.Record
-      do {
-        original = try await Task.detached {
-          let saved = try store.read()
-          guard saved.taskID == pending.taskID, saved.request == pending.request else {
-            throw CocoaError(.fileReadCorruptFile)
-          }
-          try saved.verify(pending.files.back)
-          return saved
-        }.value
-      } catch {
-        guard current() else { return }
-        damagedRecovery = true
-        self.error = tr(
-          "Saved backs are damaged or from an older version. Check the queue before discarding.")
-        return
-      }
-      guard current() else { return }
-      guard original.front == frontJob?.number, !original.conflict,
-        original.backNumber == backJob?.number
-      else {
-        damagedRecovery = true
-        error = tr(
-          "Saved backs are damaged or from an older version. Check the queue before discarding.")
-        return
-      }
-      var record = original
-      record.sendingBack = true
-      record.backNumber = nil
-      do {
-        try store.save(record)
-      } catch {
-        self.error = error.localizedDescription
-        return
-      }
-      uncertainBack = true
-      note = tr("Submitting to CUPS…")
-      do {
-        let number = try await Task.detached {
-          try send(pending.request, pending.files.back, gate)
-        }.value
-        let data = RetryData(request: pending.request, files: pending.files)
-        let job = TrackedJob(
-          queue: pending.request.queue, number: number, pass: .backs, retry: data)
-        history.insert(job, at: 0)
-        if let i = history.firstIndex(where: { $0.id == previous }) { history[i].retry = nil }
-        backJobID = job.id
-        record.backNumber = number
-        record.sendingBack = false
-        record.conflict = backConflict
-        do { try store.save(record) } catch {
-          self.error = error.localizedDescription
-          note = tr("Sent to print queue") + " #\(number)"
-          return
-        }
-        uncertainBack = backConflict
-        note = tr("Sent to print queue") + " #\(number)"
-        if pending.request.calibrationTrial == true && !backConflict {
-          trialQueue = pending.request.queue
-          showCalibration = true
-        }
-      } catch let block as SubmissionBlock {
-        guard back?.taskID == pending.taskID, !backConflict else { return }
-        do { try store.save(original) } catch {
-          damagedRecovery = true
-          self.error = error.localizedDescription
-          return
-        }
-        uncertainBack = original.sendingBack
-        note = tr("No job was sent.")
-        if block != .canceled { error = block.localizedDescription }
-      } catch {
-        if let i = history.firstIndex(where: { $0.id == previous }) {
-          history[i].retry = nil
-          backJobID = nil
-        }
-        note = tr("Submission failed. Check the print queue before retrying.")
-        self.error = error.localizedDescription
-      }
-    }
-  }
   func service() {
     attempt {
       let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(

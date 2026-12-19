@@ -133,15 +133,13 @@ private final class Destination {
   var controls = 0
   var returned: JobState?
   let quick = Studio(
-    recovery: pending, initialQueue: "Lab",
+    recovery: pending, initialQueue: "Lab", context: restored.context,
     readJobs: { _ in
       var states = QueueSnapshot()
       if let returned { states.states["Lab"] = [42: returned] }
       return states
     }, send: { _, _ in 42 }, control: { _, _ in controls += 1 })
   quick.independent = true
-  quick.peer = restored
-  restored.peer = quick
   quick.printers = [original]
   quick.docs = [source]
   quick.o = Options(color: 0)

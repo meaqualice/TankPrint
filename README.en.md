@@ -2,7 +2,7 @@
 
 # TankPrint
 
-[简体中文](README.md) · **English** · [Download v0.6.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.4) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
+[简体中文](README.md) · **English** · [Download v0.6.5](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.5) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
 
 Queue PDFs, photos and Word documents, select pages across files, preview the layout and print or export a PDF. TankPrint uses your existing macOS print queues. Available features depend on the capabilities reported by CUPS and the printer.
 
@@ -16,7 +16,7 @@ The built-in sample works offline. The printer in these screenshots was unreacha
 2. Open TankPrint. For DOCX files, install [Microsoft Word](https://www.microsoft.com/microsoft-365/word) or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). PDFs and images work without either converter.
 3. Choose **TankPrint → Check for Updates…** or **Settings → Software updates** to check the latest stable GitHub release. A newer version opens from a link in Settings. Finish any pending print jobs and export drafts you need to keep, then quit TankPrint before replacing the app.
 
-**Before upgrading to v0.6.4, finish pending backs with the previous version.** Recovery records from v0.6.2 and earlier lack the queue fingerprint. They are kept but cannot be printed from the new version.
+**Before upgrading to v0.6.5, finish pending backs with the previous version.** Recovery records from v0.6.2 and earlier lack the queue fingerprint. They are kept but cannot be printed from the new version.
 
 This build is ad hoc signed and has not been notarized by Apple. macOS may block it. You can also [build from source](#build-and-test). Both architecture slices are checked during packaging. Intel hardware and a clean installation on a fresh Mac have not been tested.
 
@@ -92,6 +92,8 @@ You can cancel imports, PDF export preparation, printer refreshes and queue quer
 
 ## Build and test
 
+Each window has its own [document session](Sources/DocumentSession.swift), [printer session](Sources/QueueService.swift) and [job manager](Sources/PrintJobManager.swift). The [workspace](Sources/WorkspaceContext.swift) shares preferences and per-queue calibration, protects source files during export and coordinates queue reservations within the app. [Session tests](Tests/SessionBoundaries.swift) use injected services and isolated preferences.
+
 Install Xcode and the macOS SDK. The offline tests use Python 3 for synthetic DOCX fixtures and a temporary IPP receiver on 127.0.0.1. It receives synthetic PDFs through libcups without forwarding them or installing a queue. The window test requires a logged-in macOS desktop and uses simulated printers.
 
 ```sh
@@ -114,6 +116,6 @@ Run `./Tests/benchmark.sh` to benchmark [print preparation, previews and slow qu
 ./build/update-check --live
 ```
 
-Use `./Tools/package.sh v0.6.4` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
+Use `./Tools/package.sh v0.6.5` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
 
 [Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Performance](docs/performance.md) · [Acknowledgements](README.md#参考项目) · [License](LICENSE)

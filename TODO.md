@@ -1,13 +1,21 @@
 # TankPrint 持续优化清单
 
-本轮从已发布的 [v0.6.3 · fab5890](https://github.com/meaqualice/TankPrint/tree/v0.6.3) 继续，完成剩余两项 P1。原始编号保留。下一批从 P2-1 的会话、设备和作业职责拆分开始。
+本轮从已发布的 [v0.6.4 · 177e60e](https://github.com/meaqualice/TankPrint/tree/v0.6.4) 继续，完成 P2-1。保留原始编号。下一项为 P2-2，并发边界与取消语义。
 
 | 优先级 | 待办 | 下一步 |
 | --- | ---: | --- |
 | [P0](#v062-已完成) | 0 | 每次提交运行五组回归 |
 | [P1](#v064-已完成) | 0 | 保留无纸回归和窗口集成检查 |
-| [P2](#p2-架构兼容性与维护) | 5 | 拆分职责，完善兼容性和发布检查 |
+| [P2](#p2-架构兼容性与维护) | 4 | 并发与取消、DOCX 版面、诊断隐私和发布预检 |
 | [外部验收](#需要外部条件的验收) | 2 | 取得试印授权或 Apple 发布凭据后分别执行 |
+
+## v0.6.5 已完成
+
+- [x] **P2-1　拆分会话、设备和作业职责。** [Studio](Sources/Studio.swift) 保留窗口绑定、导入导出和确认流程。[文档会话](Sources/DocumentSession.swift) 管理各自的文档、草稿、选页起点、拼版和预览缓存。[队列服务](Sources/QueueService.swift) 可注入设备探测、诊断、作业查询、发送及控制。[作业管理器](Sources/PrintJobManager.swift) 接收确认后的计划，负责准备、提交、状态更新、重试与恢复。取消只作用于对应的准备任务。[工作区](Sources/WorkspaceContext.swift) 共享语言、引擎、预设和校准，协调同名队列占用与跨窗口原稿保护。两个窗口不再通过 `peer` 互写属性，沿用原配置键和恢复格式。
+
+**迁移验收**　[五组新增回归](Tests/SessionBoundaries.swift)验证复制草稿后独立选页、份数和界面通知，校准共享和旧确认失效，设备切换时丢弃迟到结果，同名队列互斥与取消后释放，以及临时文件在重试期间的存续与清理。保留[双面竞态与恢复测试](Tests/DuplexSafety.swift)、[提交复核与原稿保护](Tests/Reliability.swift)和[原生窗口测试](Tests/WindowHarness.swift)。
+
+**无纸验证**　`./build.sh test` 输出 68 条 PASS，中英文各校验 389 条文案。原生窗口、11 组性能基准、Word 与 LibreOffice 转换、Word 占用检测、队列查询、GitHub 版本检查、本地通用版 ZIP 和 DMG 验证通过。三组 CUPS Validate-Job 成功，直连设备 IPP 结果未知。合成打印数据仅发送至本机回环 IPP 接收器，未向实体设备提交作业。
 
 ## v0.6.4 已完成
 
@@ -70,9 +78,8 @@
 
 ## P2 架构、兼容性与维护
 
-- [ ] **P2-1　拆分会话、设备和作业职责**。[Studio.swift](Sources/Studio.swift) 同时管理导入、预设、队列探测、确认、渲染、提交与恢复。先提取可注入的队列服务和作业状态机，再分离文档会话与共享配置，减少两个窗口通过 `peer` 相互写属性。以两窗口独立选页、共享校准和作业互斥测试作为迁移条件。
-- [ ] **P2-2　收紧并发边界和取消语义**。Swift 6.4.4 在 Swift 5 语言模式加 `-strict-concurrency=complete` 类型检查时输出 14 条警告，集中在 [Source 缩略图](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/WorkspaceViews.swift#L168)、[WordConverter](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/Word.swift#L20) 和 [PrintFiles](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/Studio.swift#L690)。警告数包含重复位置，未证明发生了 14 个竞态。明确 PDFKit 对象和临时文件的所有权，验证快速翻页、双窗口并发导出、取消预检以及关闭窗口时的清理，将严格检查加入 CI。
-- [ ] **P2-3　加强 DOCX 版面回归**。[双引擎测试](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Tests/WordCheck.swift#L36) 主要比较页数和文本标记，字体、删除修订和批注正文部分只记录结果。v0.6.4 样稿在两个引擎均为两页，批注正文标记 NOTE77 仅由 Word 导出的 PDF 提取到。补充跨页表格、不同字体环境、公式、批注与修订的可见区域对照，记录引擎版本。核对转换中原稿变更、Word 弹窗超时和临时副本清理，避免将文本可提取当作视觉一致。
+- [ ] **P2-2　收紧并发边界和取消语义**。使用 Swift 6.4.4、Swift 5 语言模式和 `-strict-concurrency=complete -typecheck` 对照两个版本的应用源码。v0.6.4 输出 16 条警告，v0.6.5 输出 7 条，其中 [WorkspaceViews](Sources/WorkspaceViews.swift) 4 条，[WordConverter](Sources/Word.swift)、[PrintTransport](Sources/Jobs.swift) 和 [BackgroundRead](Sources/BackgroundRead.swift) 各 1 条。警告数含重复位置，不能据此推断竞态数量。临时文件所有者已通过编译器的 Sendable 检查。继续明确 PDFKit 对象、后台闭包和转换引擎的并发边界，验证快速翻页、双窗口并发导出、取消预检以及关闭窗口时的清理，将严格检查加入 CI。
+- [ ] **P2-3　加强 DOCX 版面回归**。[双引擎测试](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Tests/WordCheck.swift#L36) 主要比较页数和文本标记，字体、删除修订和批注正文部分只记录结果。v0.6.4 和 v0.6.5 的样稿在两个引擎均为两页，批注正文标记 NOTE77 仅由 Word 导出的 PDF 提取到。补充跨页表格、不同字体环境、公式、批注与修订的可见区域对照，记录引擎版本。核对转换中原稿变更、Word 弹窗超时和临时副本清理，避免将文本可提取当作视觉一致。
 - [ ] **P2-4　统一诊断记录和预设的隐私提示**。[诊断导出](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/App.swift#L635) 和[实验报告](https://github.com/meaqualice/TankPrint/blob/v0.6.1/Sources/PrintingTools.swift#L267) 包含打印机名称或队列标识，限定队列的预设也可带出这些信息。提供可预览的脱敏诊断副本，保留原有可恢复的预设备份，并提示两者的区别。切换队列后清空或明确标记旧实验结果，测试分享副本不含私人路径和设备地址。v0.6.4 已在提交参数变化时清空旧实验结果。
 - [ ] **P2-5　让发布检查可重复执行**。[发布工作流](.github/workflows/release.yml) 只在推标签后执行完整打包验证。给打包脚本及工作流变更加无发布权限的预检，覆盖版本不符、附件缺失和校验失败。为[更新检查](Tests/UpdateCheck.swift) 补充断网、超时、重复点击、失败后重试和中英文界面状态测试。
 

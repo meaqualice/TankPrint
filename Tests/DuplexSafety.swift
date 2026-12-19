@@ -24,11 +24,11 @@ private final class PaperlessQueue {
   let id = UUID().uuidString
   let fake = PaperlessQueue()
   let source = try TestCharts.make(calibration: true)
-  func session(_ name: String, queue: String? = nil) -> Studio {
+  func session(_ name: String, queue: String? = nil, context: WorkspaceContext? = nil) -> Studio {
     let key = queue ?? id
     let s = Studio(
       recovery: RecoveryStore(folder: temp.folder.appendingPathComponent(name)),
-      initialQueue: key, readJobs: { _ in QueueSnapshot() }, send: fake.send)
+      initialQueue: key, context: context, readJobs: { _ in QueueSnapshot() }, send: fake.send)
     s.printers = [
       Printer(
         id: key, name: key, isDefault: true, paused: false, accepting: true,
@@ -83,9 +83,7 @@ private final class PaperlessQueue {
   print("PASS P0-1 正面取消和中止、重复确认、发送途中迟到取消、重启防重发")
 
   let a = session("main")
-  let b = session("quick")
-  a.peer = b
-  b.peer = a
+  let b = session("quick", context: a.context)
   b.quick = true
   b.independent = true
   b.o.duplex = 0
@@ -104,8 +102,7 @@ private final class PaperlessQueue {
   b.o.duplex = 1
   b.printJob()
   precondition(!b.busy && b.canPrint)
-  let other = session("other", queue: "Other")
-  other.peer = a
+  let other = session("other", queue: "Other", context: a.context)
   other.printJob()
   try await idle(other)
   precondition(other.back != nil)
@@ -127,18 +124,15 @@ private final class PaperlessQueue {
   precondition(fake.files.count == beforeRetry + 1 && fake.files.last == "back.pdf")
   update(active, .completed, active.history[0])
   precondition(!active.recovery.exists)
-  b.peer = active
-  active.peer = b
-  b.printJob()
-  try await idle(b)
-  precondition(b.back != nil)
+  let reopenedQuick = session("quick", context: active.context)
+  reopenedQuick.printJob()
+  try await idle(reopenedQuick)
+  precondition(reopenedQuick.back != nil)
   let separate = session("main")
   separate.printJob()
   try await idle(separate)
   let first = session("main")
-  let second = session("quick")
-  first.peer = second
-  second.peer = first
+  let second = session("quick", context: first.context)
   update(first, .completed, first.frontJob!)
   first.printJob(verified: true)
   precondition(!first.busy && second.back != nil)
@@ -152,9 +146,7 @@ private final class PaperlessQueue {
   let previous = defaults.data(forKey: "feedProfiles")
   defer { defaults.set(previous, forKey: "feedProfiles") }
   let main = session("review-main")
-  let quick = session("review-quick")
-  main.peer = quick
-  quick.peer = main
+  let quick = session("review-quick", context: main.context)
   main.saveCalibration(FeedProfile(reverse: false), for: id)
   quick.confirm = true
   let shown = quick.reviewSnapshot()
@@ -214,9 +206,9 @@ private final class PaperlessQueue {
   try JSONSerialization.data(withJSONObject: legacy).write(to: manifest, options: .atomic)
   let old = session("review-quick")
   precondition(old.damagedRecovery && old.recovery.exists)
-  main.peer = old
-  main.printJob()
-  precondition(!main.busy && !main.error.isEmpty)
+  let blocked = session("review-main", context: old.context)
+  blocked.printJob()
+  precondition(!blocked.busy && !blocked.error.isEmpty)
   old.discardBack()
   precondition(!old.recovery.exists)
   print("PASS P0-4 恢复拒绝不同页数、同页数替换、损坏、纸张不符和旧格式，明确放弃后清理")

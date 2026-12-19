@@ -82,12 +82,12 @@ struct StudioView: View {
             if let export = s.exportTask { export.cancel() } else { s.cancelImport() }
           }
         }.padding(14)
-      } else if let task = s.preparation {
+      } else if let id = s.jobs.preparationID {
         HStack {
           ProgressView(value: s.progress).frame(maxWidth: 240)
           Text(s.note).monospacedDigit()
           Spacer()
-          Button(tr("Cancel")) { task.cancel() }
+          Button(tr("Cancel")) { s.jobs.cancelPreparation(id) }
         }.padding(14)
       } else if s.damagedRecovery {
         HStack {
@@ -189,7 +189,8 @@ struct StudioView: View {
     .task {
       while !Task.isCancelled {
         await s.pollJobs()
-        if s.peer?.backJobID != nil { await s.peer?.pollJobs() }
+        let other = s === workspace.main ? workspace.quick : workspace.main
+        if other.backJobID != nil { await other.pollJobs() }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       }
     }
@@ -693,10 +694,8 @@ struct StudioView: View {
               return
             }
             let queue = s.queue
-            optionsReport.read { operation in
-              try Spool.run("lpstat", ["-p", queue], operation: operation) + "\n"
-                + Spool.run("lpoptions", ["-p", queue, "-l"], operation: operation)
-            }
+            let options = s.device.diagnostics.options
+            optionsReport.read { try options(queue, $0) }
           }.disabled(s.printer == nil && !optionsReport.running)
           Text(optionsReport.text).textSelection(.enabled)
         }
@@ -918,10 +917,8 @@ private struct JobSection: View {
             defer { refreshTask = nil }
             await owner.refreshJobs(manual: true)
             guard !Task.isCancelled, queue == owner.queue, owner.printer != nil else { return }
-            queueReport.read { operation in
-              let result = try Spool.run("lpstat", ["-o", queue], operation: operation)
-              return result.isEmpty ? tr("No pending jobs") : result
-            }
+            let pending = owner.device.diagnostics.pending
+            queueReport.read { try pending(queue, $0) }
           }
         }
       }.buttonStyle(.borderless)

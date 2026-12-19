@@ -41,7 +41,7 @@ private final class FakeQueue {
     try await Task.sleep(for: .milliseconds(10))
   }
   throw Problem(
-    "\(test):\(line) timeout: importing=\(studio.importing) preparing=\(studio.preparation != nil) note=\(studio.note) error=\(studio.error)"
+    "\(test):\(line) timeout: importing=\(studio.importing) preparing=\(studio.jobs.preparationID != nil) note=\(studio.note) error=\(studio.error)"
   )
 }
 
@@ -65,7 +65,7 @@ private final class FakeQueue {
   s.copies = 3
   s.o = Options(color: 0, duplex: 1)
   s.printJob()
-  s.preparation!.cancel()
+  s.jobs.cancelPreparation(s.jobs.preparationID!)
   try await idle(s)
   precondition(fake.sent.isEmpty && !store.exists && s.rangeText == "1-4" && !s.busy)
   print("PASS 10+10 页文件换序与删除、准备取消")

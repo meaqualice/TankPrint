@@ -6,7 +6,7 @@
 
 TankPrint 是一款支持多品牌打印机的原生 macOS 打印工具。你可以把 PDF、图片和 DOCX 放进同一个队列，选择页码、调整每面页数、预览排版，再导出 PDF 或发送给系统打印机。
 
-**[v0.6.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.4) · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
+**[v0.6.5](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.5) · macOS 14+ · SwiftUI · [GPL-3.0-only](LICENSE)**
 
 TankPrint 使用 macOS 已安装的 CUPS 队列，无需替换 AirPrint 驱动。程序根据所选队列和设备声明的能力显示打印选项。项目独立开发，与打印机厂商无隶属关系。
 
@@ -27,7 +27,7 @@ TankPrint follows your macOS language by default. Go to **Settings → Language 
 
 应用使用临时签名，未经 Apple 公证，macOS 可能阻止打开。打包流程会核验两种架构，尚未在 Intel 真机或全新系统上验收。
 
-在「TankPrint → 检查更新…」或「设置 → 软件更新」查看 GitHub 最新稳定版。如有新版，点链接打开发布页。**升级至 v0.6.4 前，请先用旧版处理完待打印的背面。** v0.6.2 及更早的记录缺少队列身份摘要，新版保留记录并阻止续打。请先核对系统队列和出纸，再决定是否放弃本地记录。更新前请导出需要保留的草稿，退出应用后再替换旧版。
+在「TankPrint → 检查更新…」或「设置 → 软件更新」查看 GitHub 最新稳定版。如有新版，点链接打开发布页。**升级至 v0.6.5 前，请先用旧版处理完待打印的背面。** v0.6.2 及更早的记录缺少队列身份摘要，新版保留记录并阻止续打。请先核对系统队列和出纸，再决定是否放弃本地记录。更新前请导出需要保留的草稿，退出应用后再替换旧版。
 
 下载同一版本的 `SHA256SUMS.txt`，放在安装包所在目录。按下载格式选择一行运行，确认结果为 `OK`。
 
@@ -209,7 +209,9 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 
 ## 开发与测试
 
-应用使用 SwiftUI、PDFKit、Core Graphics 和系统 libcups。构建入口为 [build.sh](build.sh)。核心代码包括 [拼版与渲染](Sources/Core.swift)、[文档转换](Sources/Word.swift)、[设备查询](Sources/Printers.swift)、[能力匹配](Sources/Capabilities.swift)、[作业跟踪](Sources/Jobs.swift)、[打印流程](Sources/Studio.swift) 和 [界面](Sources/App.swift)。
+应用使用 SwiftUI、PDFKit、Core Graphics 和系统 libcups。构建入口为 [build.sh](build.sh)。[Studio](Sources/Studio.swift) 连接界面和各模块。每个窗口分别持有[文档会话](Sources/DocumentSession.swift)、[设备会话](Sources/QueueService.swift)和[打印作业管理器](Sources/PrintJobManager.swift)。[工作区](Sources/WorkspaceContext.swift)共享语言、转换引擎、预设和分队列校准，并协调队列占用和导出原稿保护。
+
+打印确认时固定文档、选页及参数。[拼版与渲染](Sources/Core.swift)生成 PDF 后，[提交逻辑](Sources/Jobs.swift)重新查询设备并复核能力。队列名称按大小写不敏感的方式比较，保护范围限于同一工作区的窗口。可用[会话回归](Tests/SessionBoundaries.swift)中的模拟服务独立测试这些流程。
 
 基础测试用 Python 3 生成合成 DOCX 样稿，并在 127.0.0.1 的临时端口接收 libcups 发送的合成 PDF。接收器不会转发数据，也不安装系统队列。窗口测试需要已登录的 macOS 图形会话，使用模拟设备。
 
@@ -220,7 +222,7 @@ PDF 和图片可以直接打开。导入 DOCX 还需安装 [Microsoft Word](http
 
 推送至 main 或发起 PR 会触发 [macOS 回归和构建](.github/workflows/ci.yml)。运行 `./Tests/benchmark.sh` 可复测[打印准备、大文件预览与慢队列性能](docs/performance.md)。
 
-发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.6.4.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 DMG、ZIP 与 SHA256SUMS.txt 上传至草稿。下载三个附件后，用 `./Tools/verify-release.sh 下载目录` 复核签名、架构、校验和及两种安装包的一致性，再发布。可用 `./Tools/package.sh v0.6.4` 在本地试构建。
+发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.6.5.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 DMG、ZIP 与 SHA256SUMS.txt 上传至草稿。下载三个附件后，用 `./Tools/verify-release.sh 下载目录` 复核签名、架构、校验和及两种安装包的一致性，再发布。可用 `./Tools/package.sh v0.6.5` 在本地试构建。
 
 以下可选检查在基础测试之后运行，分别调用本机 Word、LibreOffice、查询打印机或访问 GitHub 公开发布接口。它们均不会提交打印作业。
 

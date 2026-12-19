@@ -228,7 +228,8 @@ struct InkLab: View {
         }
         guard let printer = s.printer else { return }
         let request = s.submission
-        experiment.read(seconds: 35) { _ in InkExperiment.run(printer, request) }
+        let check = s.device.diagnostics.ink
+        experiment.read(seconds: 35) { _ in check(printer, request) }
       }.disabled(!experiment.running && (s.printer == nil || s.readingCapabilities))
       if experiment.running { ProgressView().controlSize(.small) }
       if !experiment.text.isEmpty {

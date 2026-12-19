@@ -14,10 +14,11 @@ import SwiftUI
     let transport = PrintTransport(
       list: { [printer] }, inspect: { _ in (.ready, caps) },
       spool: { _, _, _ in fatalError("Unexpected submission") })
+    let context = WorkspaceContext()
     func session(_ folder: String) -> Studio {
       let store = RecoveryStore(folder: root.folder.appendingPathComponent(folder))
       return Studio(
-        recovery: store, initialQueue: printer.id,
+        recovery: store, initialQueue: printer.id, context: context,
         readJobs: { _ in QueueSnapshot(states: [printer.id: [901: .completed]]) },
         send: { _, _ in fatalError("Print was not canceled") },
         transport: transport, control: { _, _ in fatalError("Unexpected job action") })

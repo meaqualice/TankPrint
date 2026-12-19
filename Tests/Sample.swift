@@ -62,16 +62,21 @@ import PDFKit
     files = nil
     precondition(!FileManager.default.fileExists(atPath: path))
     print("PASS 所选队列、逐份打印、CUPS 状态、背面保护和临时文件清理")
+    // Same CUPS number on distinct queues. Populate history through the real
+    // manager and a paperless sender so tests cannot mutate its state directly.
     let studio = Studio(
       recovery: RecoveryStore(
-        folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
-    studio.history = [
-      TrackedJob(queue: "A", number: 42, pass: .fronts),
-      TrackedJob(queue: "B", number: 42, pass: .single),
-    ]
-    studio.back = PendingBack(
-      files: try PrintFiles(), frontID: studio.history[0].id,
-      request: Submission(queue: "A", options: Options(), copies: 2))
+        folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+      readJobs: { _ in QueueSnapshot() }, send: { _, _ in 42 })
+    let chart = try TestCharts.make(calibration: true)
+    for (queue, duplex) in [("B", 0), ("A", 1)] {
+      let options = Options(color: 0, duplex: duplex)
+      studio.jobs.prepare(
+        Plan(counts: [4], options: options),
+        Submission(queue: queue, options: options, copies: 2), [chart])
+      try await idle(studio)
+    }
+    precondition(studio.history.count == 2 && studio.frontJob?.queue == "A")
     let ids = Set(studio.history.map { $0.id })
     studio.applyJobStates(["A": [42: .pending], "B": [42: .completed]], to: ids)
     precondition(studio.frontJob?.state == .pending && studio.history[1].state == .completed)
@@ -154,6 +159,7 @@ import PDFKit
     try await checkDuplexSafety()
     try await checkReliability()
     try await checkResponsiveness()
+    try await checkSessionBoundaries()
     try await checkAutomaticDuplex()
     try await checkTools()
     try await checkWorkspace()

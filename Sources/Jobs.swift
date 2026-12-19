@@ -2,7 +2,9 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
-final class PrintFiles {
+// Immutable directory owner shared by the renderer, submission and retry.
+// Keep the owner alive for every I/O operation. Paths alone do not retain it.
+final class PrintFiles: Sendable {
   let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   var front: URL { folder.appendingPathComponent("front.pdf") }
   var back: URL { folder.appendingPathComponent("back.pdf") }

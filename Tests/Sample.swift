@@ -92,9 +92,11 @@ import PDFKit
     let original = studio.docs[0].id
     let url = URL(fileURLWithPath: "build/Sample-8.pdf")
     studio.load([url], external: true)
+    try await idle(studio)
     precondition(studio.quick && studio.hasDraft && studio.counts == [4] && studio.copies == 1)
     studio.o = Options(up: 16)
     studio.load([url], external: true)
+    try await idle(studio)
     studio.leaveQuick()
     precondition(studio.quick && studio.counts == [4])
     studio.leaveQuick()
@@ -102,6 +104,7 @@ import PDFKit
       !studio.quick && !studio.hasDraft && studio.docs[0].id == original && studio.only
         && studio.index == 11 && studio.copies == 3 && studio.o.up == 4)
     studio.load([url])
+    try await idle(studio)
     studio.editQueue { $0.reverse() }
     precondition(studio.focus?.doc == 1 && studio.focus?.pages == [11])
     studio.pageMode = .ranges
@@ -145,6 +148,7 @@ import PDFKit
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
     try await checkWorkflow()
     try await checkDuplexSafety()
+    try await checkReliability()
     try await checkAutomaticDuplex()
     try await checkTools()
     try await checkWorkspace()

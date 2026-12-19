@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
         .frame(minWidth: 950, minHeight: 620)
     }.defaultSize(width: 1100, height: 735)
       .commands { StudioCommands(workspace: workspace) }
+    Window(tr("Print Jobs"), id: "jobs") {
+      JobCenter(workspace: workspace).frame(minWidth: 600, minHeight: 360)
+    }.defaultSize(width: 700, height: 500)
     Window(tr("Quick Print"), id: "quick") {
       StudioView(s: workspace.quick, workspace: workspace)
         .frame(minWidth: 800, minHeight: 620)
@@ -160,8 +163,8 @@ struct StudioView: View {
     .sheet(isPresented: $s.showLargePreview) { LargePreview(s: s) }
     .task {
       while !Task.isCancelled {
-        await s.refreshJobs()
-        if s.peer?.backJobID != nil { await s.peer?.refreshJobs() }
+        await s.pollJobs()
+        if s.peer?.backJobID != nil { await s.peer?.pollJobs() }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       }
     }
@@ -175,6 +178,11 @@ struct StudioView: View {
     .navigationTitle(s.quick ? tr("Quick Print") : nav[s.tab])
     .toolbar {
       ToolbarItemGroup {
+        Button {
+          openWindow(id: "jobs")
+        } label: {
+          Label(tr("Print Jobs"), systemImage: "list.bullet.rectangle")
+        }
         Button {
           s.open()
         } label: {
@@ -208,6 +216,29 @@ struct StudioView: View {
       }
     }
     .sheet(isPresented: $s.showFiles) { fileList }
+    .sheet(item: $s.importReview) { batch in
+      VStack(alignment: .leading, spacing: 12) {
+        Text(tr("Import incomplete")).font(.title2.bold())
+        Text(tr("These files could not be added:"))
+        ScrollView {
+          Text(batch.failures.joined(separator: "\n")).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        Text(tr("Ready to import: %@", batch.sources.count)).font(.headline)
+        ScrollView {
+          Text(batch.sources.map(\.name).joined(separator: "\n")).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        HStack {
+          Spacer()
+          Button(tr("Cancel Import")) { s.resolveImport(batch, includeSuccessful: false) }
+            .keyboardShortcut(.cancelAction)
+          Button(tr("Import Successful Files Only")) {
+            s.resolveImport(batch, includeSuccessful: true)
+          }
+        }
+      }.padding(20).frame(width: 520, height: 380).interactiveDismissDisabled()
+    }
     .alert(
       "TankPrint", isPresented: Binding(get: { !s.error.isEmpty }, set: { if !$0 { s.error = "" } })
     ) {
@@ -624,28 +655,7 @@ struct StudioView: View {
     case 1:
       PresetManager(s: s)
     case 2:
-      List {
-        Text(tr("Current queue · %@", s.printerTitle))
-        Text(tr("Session jobs · CUPS status does not confirm paper output."))
-          .foregroundStyle(.secondary)
-        ForEach(s.history) { job in
-          VStack(alignment: .leading) {
-            Text(job.status)
-            jobFeedback(job)
-            controls(job)
-            Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(
-              .secondary)
-          }.textSelection(.enabled)
-        }
-        Button(tr("Refresh Queue")) {
-          Task { await s.refreshJobs(manual: true) }
-          s.attempt {
-            s.report = try Spool.run("lpstat", ["-o", s.queue])
-            if s.report.isEmpty { s.report = tr("No pending jobs") }
-          }
-        }.disabled(s.printer == nil)
-        Text(s.report).textSelection(.enabled)
-      }
+      JobCenter(workspace: workspace)
     case 3, 4:
       Form {
         Section(tr("Selected Printer")) {
@@ -832,5 +842,124 @@ struct PDFSheet: NSViewRepresentable {
   func updateNSView(_ v: PDFView, context: Context) {
     if v.document !== doc { v.document = doc }
     v.autoScales = true
+  }
+}
+
+// Observe both session owners directly, even if their document windows are closed.
+// Actions stay on the owner so two queues with the same CUPS number cannot collide.
+private struct JobCenter: View {
+  let workspace: Workspace
+
+  var body: some View {
+    List {
+      Text(tr("Session jobs · CUPS status does not confirm paper output."))
+      JobSection(owner: workspace.main)
+      JobSection(owner: workspace.quick)
+    }
+    .task {
+      while !Task.isCancelled {
+        await workspace.main.pollJobs()
+        await workspace.quick.pollJobs()
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      }
+    }
+  }
+}
+
+private struct JobSection: View {
+  @ObservedObject var owner: Studio
+  @State private var queueReport = ""
+  @State private var refreshing = false
+  @Environment(\.openWindow) private var openWindow
+  var body: some View {
+    Section {
+      HStack {
+        Button(owner.independent ? tr("Quick Print") : tr("Control Center")) {
+          openWindow(id: owner.independent ? "quick" : "studio")
+        }
+        Button(tr("Refresh Queue")) {
+          refreshing = true
+          Task {
+            defer { refreshing = false }
+            await owner.refreshJobs(manual: true)
+            let queue = owner.queue
+            guard owner.printer != nil else { return }
+            do {
+              let result = try await Task.detached { try Spool.run("lpstat", ["-o", queue]) }.value
+              guard queue == owner.queue else { return }
+              queueReport = result.isEmpty ? tr("No pending jobs") : result
+            } catch {
+              if queue == owner.queue { queueReport = error.localizedDescription }
+            }
+          }
+        }.disabled(refreshing)
+      }.buttonStyle(.borderless)
+        .onChange(of: owner.queue) { _, _ in queueReport = "" }
+      if !queueReport.isEmpty {
+        Text(tr("Current queue · %@", owner.queue) + "\n" + queueReport).font(.caption)
+          .textSelection(.enabled)
+      }
+      if !owner.error.isEmpty {
+        Text(owner.error).foregroundStyle(.red).textSelection(.enabled)
+      }
+      ForEach(owner.history) { job in
+        JobRow(owner: owner, job: job)
+      }
+    } header: {
+      Text(owner.independent ? tr("Quick Print") : tr("Control Center"))
+    }
+  }
+}
+
+private struct JobRow: View {
+  @ObservedObject var owner: Studio
+  let job: TrackedJob
+  @State private var retry = false
+  @State private var remove = false
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(job.status).textSelection(.enabled)
+      Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(.secondary)
+      if let detail = job.detail { Text(detail).font(.caption).textSelection(.enabled) }
+      if !job.state.terminal, let issue = owner.printers.first(where: { $0.id == job.queue })?.issue
+      {
+        Text(issue).foregroundStyle(.orange)
+      } else if !job.state.terminal, job.queue == owner.queue && owner.deviceState == .unreachable {
+        Text(owner.deviceState.label).foregroundStyle(.orange)
+      }
+      HStack {
+        ForEach(job.state.actions, id: \.self) { action in
+          Button(action.label) { owner.control(action, job.id) }
+        }
+        if job.canRetry && !owner.backConflict && (owner.back == nil || owner.backJobID == job.id) {
+          Button(tr("Retry")) { retry = true }
+        }
+        if owner.canReleaseLocal(job.id) {
+          Button(tr("Remove Local Copy")) { remove = true }
+        }
+      }.buttonStyle(.borderless).disabled(owner.busy)
+    }
+    .alert(tr("Retry this pass?"), isPresented: $retry) {
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Retry")) {
+        if job.pass == .fronts { openWindow(id: owner.independent ? "quick" : "studio") }
+        owner.retry(job.id)
+      }
+    } message: {
+      Text(
+        job.queue + " · " + job.status + "\n"
+          + tr("Check the output first. This reprints the entire pass."))
+    }
+    .alert(tr("Remove Local Copy"), isPresented: $remove) {
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Remove Local Copy"), role: .destructive) { owner.forgetRetry(job.id) }
+    } message: {
+      Text(
+        job.queue + " · " + job.status + "\n"
+          + tr(
+            "This removes local retry and recovery files only. It does not cancel the system job."))
+    }
   }
 }

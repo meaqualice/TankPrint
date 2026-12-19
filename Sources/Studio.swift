@@ -29,7 +29,35 @@ enum Spool {
   var pendingImports = [[URL]]()
   @Published var thumbnails = false
   @Published var showLargePreview = false
-  var selectionAnchor: Int?
+  struct PageAnchor {
+    let document: UUID
+    let page: Int
+  }
+  private var anchor: PageAnchor?
+  var selectionAnchor: Int? {
+    get {
+      guard let anchor else { return nil }
+      var start = 0
+      for doc in docs {
+        if doc.id == anchor.document {
+          return anchor.page < doc.document.pageCount ? start + anchor.page : nil
+        }
+        start += doc.document.pageCount
+      }
+      return nil
+    }
+    set {
+      anchor = nil
+      guard var page = newValue, page >= 0 else { return }
+      for doc in docs {
+        if page < doc.document.pageCount {
+          anchor = PageAnchor(document: doc.id, page: page)
+          return
+        }
+        page -= doc.document.pageCount
+      }
+    }
+  }
   @Published var language = AppLanguage.current {
     didSet {
       UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.key)
@@ -97,12 +125,14 @@ enum Spool {
   }
   var submission: Submission {
     Submission(
-      queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration)
+      queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration,
+      identity: printer?.identity)
   }
   var printer: Printer? { printers.first { $0.id == queue } }
   var printerTitle: String { printer?.title ?? tr("No printer selected") }
   var canSubmit: Bool {
-    !damagedRecovery && !readingCapabilities && canPrint && printer?.available == true
+    importReview == nil && !damagedRecovery && !readingCapabilities && canPrint
+      && printer?.available == true
       && deviceState != .refusing && capabilities.duplexChoices.contains(o.duplex)
       && (1...capabilities.maxCopies).contains(copies)
   }
@@ -249,6 +279,13 @@ enum Spool {
     busy = false
   }
 
+  private var lastPoll = Date.distantPast
+  func pollJobs() async {
+    let now = Date()
+    guard now.timeIntervalSince(lastPoll) >= 2 else { return }
+    lastPoll = now
+    await refreshJobs()
+  }
   private var checkingJobs = false
   func refreshJobs(manual: Bool = false) async {
     guard !checkingJobs else { return }
@@ -354,7 +391,8 @@ enum Spool {
       options.mediaType = o.mediaType
       let job = Plan(counts: [4], options: options, reverse: false)
       let request = Submission(
-        queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true)
+        queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true,
+        identity: printer?.identity)
       prepare(job, request, [sample])
     }
   }
@@ -391,13 +429,20 @@ enum Spool {
   init(
     recovery: RecoveryStore = .live, initialQueue: String? = nil,
     readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
-    send: @escaping (Submission, URL) throws -> Int32 = { try $0.send($1) },
+    send: ((Submission, URL) throws -> Int32)? = nil,
+    transport: PrintTransport = .live,
     control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
   ) {
     legacyReverse = UserDefaults.standard.object(forKey: "reverse") as? Bool ?? true
     self.readJobs = readJobs
     self.recovery = recovery
-    self.sendFile = send
+    self.sendFile = { job, file, gate in
+      if let send {
+        guard gate?.begin() != false else { throw SubmissionBlock.canceled }
+        return try send(job, file)
+      }
+      return try job.send(file, via: transport, gate: gate)
+    }
     self.controlJob = control
     if let initialQueue { queue = initialQueue }
     let d = UserDefaults.standard
@@ -491,6 +536,7 @@ enum Spool {
     pageMode = source.pageMode
     rangeText = source.rangeText
     index = source.index
+    anchor = source.anchor
     copies = source.copies
     zoom = source.zoom
     advanced = source.advanced
@@ -501,6 +547,7 @@ enum Spool {
     let docs: [Source], options: Options, mode: PageMode, range: String
     let index: Int, copies: Int, zoom: Double, quick: Bool, tab: Int, queue: String
     let boundary: Bool, advanced: Bool, thumbnails: Bool
+    let anchor: PageAnchor?
   }
   private var drafts = [Draft]()
   var hasDraft: Bool { !drafts.isEmpty }
@@ -513,6 +560,7 @@ enum Spool {
       pageMode = draft.mode
       rangeText = draft.range
       index = draft.index
+      anchor = draft.anchor
       copies = draft.copies
       zoom = draft.zoom
       boundary = draft.boundary
@@ -536,73 +584,108 @@ enum Spool {
     note = ""
   }
 
+  struct ImportBatch: Identifiable {
+    let id = UUID()
+    let sources: [Source]
+    let failures: [String]
+    let external: Bool
+  }
+  @Published var importReview: ImportBatch?
+
+  func resolveImport(_ batch: ImportBatch, includeSuccessful: Bool) {
+    guard batch.id == importReview?.id else { return }
+    importReview = nil
+    if includeSuccessful {
+      accept(batch.sources, external: batch.external)
+    } else {
+      note = tr("Batch import canceled")
+    }
+  }
+
+  private func converted(_ url: URL, engine: DocumentEngine, index: Int, count: Int)
+    async throws -> WordResult
+  {
+    do { return try await convertDocument(url, engine, index, count) } catch let error
+      as WordExportFailure
+    {
+      guard LibreOffice.executable != nil else { throw error }
+      let alert = NSAlert()
+      alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
+      alert.informativeText =
+        error.reason
+        + tr(
+          "\n\nThis changes the engine for this file only. Layout and page breaks may differ. Check the preview before printing."
+        )
+      alert.addButton(withTitle: tr("Use LibreOffice"))
+      alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
+      guard alert.runModal() == .alertFirstButtonReturn else { throw CancellationError() }
+      note = tr("Converting with LibreOffice…")
+      return try await convertDocument(url, .libre, index, count)
+    }
+  }
+
   func load(_ urls: [URL], external: Bool = false) {
-    guard !busy && back == nil && !confirm && !showCalibration else {
+    guard !busy, back == nil, !confirm, !showCalibration, importReview == nil else {
       error = tr("Finish the current print job first.")
       return
     }
-    let word = urls.contains { $0.pathExtension.lowercased() == "docx" }
-    if word {
-      busy = true
-      showFiles = false
-      note = tr("Checking DOCX files…")
-      let preferred = engine
-      Task {
-        defer { busy = false }
-        var added = [Source]()
-        var hits = 0
+    guard !urls.isEmpty else { return }
+    busy = true
+    showFiles = false
+    let preferred = engine
+    Task {
+      defer {
+        busy = false
+        processImports()
+      }
+      var added = [Source]()
+      var failures = [String]()
+      var hits = 0
+      for (i, url) in urls.enumerated() {
         do {
-          for (i, url) in urls.enumerated() {
-            if url.pathExtension.lowercased() == "docx" {
-              note = tr("Converting with %@ (%@/%@)", preferred.rawValue, i + 1, urls.count)
-              let result: WordResult
-              do {
-                result = try await convertDocument(url, preferred, i + 1, urls.count)
-              } catch let error as WordExportFailure {
-                guard LibreOffice.executable != nil else { throw error }
-                let alert = NSAlert()
-                alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
-                alert.informativeText =
-                  error.reason
-                  + tr(
-                    "\n\nThis changes the engine for this file only. Layout and page breaks may differ. Check the preview before printing."
-                  )
-                alert.addButton(withTitle: tr("Use LibreOffice"))
-                alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
-                guard alert.runModal() == .alertFirstButtonReturn else {
-                  note = tr("Batch import canceled")
-                  return
-                }
-                note = tr("Converting with LibreOffice…")
-                result = try await convertDocument(url, .libre, i + 1, urls.count)
-              }
-              guard let pdf = PDFDocument(data: result.pdf) else {
-                throw Problem(tr("Could not read the converted file."))
-              }
-              var source = Source(pdf, name: url.lastPathComponent)
-              source.word = result.reference
-              added.append(source)
-              if result.reused { hits += 1 }
-            } else {
-              added.append(try Source(url: url))
+          if url.pathExtension.lowercased() == "docx" {
+            guard FileManager.default.fileExists(atPath: url.path) else {
+              throw CocoaError(.fileReadNoSuchFile)
             }
+            note = tr("Converting with %@ (%@/%@)", preferred.rawValue, i + 1, urls.count)
+            let result = try await converted(
+              url, engine: preferred, index: i + 1, count: urls.count)
+            guard let pdf = PDFDocument(data: result.pdf), pdf.pageCount > 0 else {
+              throw Problem(tr("Could not read the converted file."))
+            }
+            var source = Source(pdf, name: url.lastPathComponent)
+            source.word = result.reference
+            added.append(source)
+            if result.reused { hits += 1 }
+          } else {
+            note = tr("Opening %@ of %@", i + 1, urls.count)
+            let source = try await Task.detached { try Source(url: url) }.value
+            added.append(source)
           }
-          accept(added, external: external)
-          note =
-            hits > 0 ? tr("Cached DOCX files reused: %@", hits) : tr("DOCX conversion complete")
-          if added.contains(where: { $0.word?.engine == .libre }) {
-            note = tr("LibreOffice · Check page breaks")
-          }
+        } catch is CancellationError {
+          note = tr("Batch import canceled")
+          return
         } catch {
-          self.error = error.localizedDescription
-          note = tr("Import incomplete")
+          failures.append(url.lastPathComponent + " — " + error.localizedDescription)
         }
       }
-      return
+      if !failures.isEmpty {
+        note = tr("Import incomplete")
+        if added.isEmpty {
+          error = failures.joined(separator: "\n")
+        } else {
+          importReview = ImportBatch(sources: added, failures: failures, external: external)
+        }
+        return
+      }
+      accept(added, external: external)
+      if added.contains(where: { $0.word != nil }) {
+        note = hits > 0 ? tr("Cached DOCX files reused: %@", hits) : tr("DOCX conversion complete")
+        if added.contains(where: { $0.word?.engine == .libre }) {
+          note = tr("LibreOffice · Check page breaks")
+        }
+      }
     }
-    var added = [Source]()
-    for url in urls { attempt { added.append(try Source(url: url)) } }
-    accept(added, external: external)
   }
   private func accept(_ added: [Source], external: Bool) {
     guard !added.isEmpty else { return }
@@ -613,7 +696,7 @@ enum Spool {
           Draft(
             docs: docs, options: o, mode: pageMode, range: rangeText, index: index, copies: copies,
             zoom: zoom, quick: quick, tab: tab, queue: queue, boundary: boundary,
-            advanced: advanced, thumbnails: thumbnails))
+            advanced: advanced, thumbnails: thumbnails, anchor: anchor))
       }
       docs = added
       quick = true
@@ -634,6 +717,7 @@ enum Spool {
   }
   // Preserve the same source pages when the user reorders files in the queue.
   func editQueue(_ change: (inout [Source]) -> Void) {
+    let oldAnchor = self.anchor
     let oldDocs = docs
     let selected = chosen
     let anchor = focus
@@ -658,6 +742,11 @@ enum Spool {
         base += length
       }
       rangeText = PageRanges.label(kept)
+    }
+    if let oldAnchor, updated.contains(where: { $0.id == oldAnchor.document }) {
+      self.anchor = oldAnchor
+    } else {
+      self.anchor = nil
     }
     if let anchor, let first = anchor.pages.first,
       let source = updated.firstIndex(where: { $0.id == oldDocs[anchor.doc].id })
@@ -746,30 +835,57 @@ enum Spool {
 
     }
   }
+  private var sourceURLs: [URL] {
+    var urls = docs.compactMap(\.originalURL)
+    urls += drafts.flatMap { $0.docs.compactMap(\.originalURL) }
+    urls += importReview?.sources.compactMap(\.originalURL) ?? []
+    return urls
+  }
+  var exportPlan: PDFExport {
+    PDFExport(
+      docs: docs, faces: plan.faces, options: o,
+      protected: sourceURLs + (peer?.sourceURLs ?? []))
+  }
+
   func exportPDF() {
-    guard canPrint else { return }
+    guard canPrint, !busy, importReview == nil else { return }
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.pdf]
     panel.nameFieldStringValue = "TankPrint.pdf"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    let output = plan.faces
-    let sources = docs
-    let options = o
+    let export = exportPlan
     busy = true
     note = tr("Exporting PDF…")
     Task {
       defer { busy = false }
       do {
-        try await Task.detached(priority: .userInitiated) {
-          let temp = url.deletingLastPathComponent().appendingPathComponent(
-            "." + UUID().uuidString + ".pdf")
-          defer { try? FileManager.default.removeItem(at: temp) }
-          try Renderer.write(sources, output, options, to: temp)
-          guard rename(temp.path, url.path) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        do {
+          try await Task.detached { try export.write(to: url) }.value
+        } catch PDFExport.Conflict.changed(let name) {
+          let alert = NSAlert()
+          alert.messageText = tr("Cannot verify the current file “%@”.", name)
+          alert.informativeText = tr(
+            "Cancel to reimport the files, or export the previously imported copies of all selected pages."
+          )
+          alert.addButton(withTitle: tr("Cancel"))
+          alert.addButton(withTitle: tr("Export Imported Copies"))
+          guard alert.runModal() == .alertSecondButtonReturn else {
+            note = ""
+            return
           }
-        }.value
+          try await Task.detached { try export.write(to: url, useSnapshot: true) }.value
+        }
         note = tr("Exported one PDF in reading order")
+      } catch PDFExport.Conflict.original {
+        note = ""
+        let alert = NSAlert()
+        alert.messageText = tr(
+          "This file is an original in a queue or draft. Export again with a different name.")
+        alert.addButton(withTitle: tr("Choose Another Name"))
+        alert.addButton(withTitle: tr("Cancel")).keyEquivalent = "\u{1b}"
+        if alert.runModal() == .alertFirstButtonReturn {
+          Task { @MainActor in self.exportPDF() }
+        }
       } catch {
         self.error = error.localizedDescription
         note = ""
@@ -781,7 +897,7 @@ enum Spool {
   @Published var uncertainBack = false
   @Published var damagedRecovery = false
   let recovery: RecoveryStore
-  let sendFile: (Submission, URL) throws -> Int32
+  let sendFile: (Submission, URL, BackDispatch?) throws -> Int32
   let controlJob: (JobAction, TrackedJob) throws -> Void
   private var preparationID: UUID?
 
@@ -850,11 +966,18 @@ enum Spool {
     }
   }
 
+  func canReleaseLocal(_ id: UUID) -> Bool {
+    guard let job = history.first(where: { $0.id == id }) else { return false }
+    if id == back?.frontID && backJobID != nil { return false }
+    return job.canRetry
+      || (job.state == .unknown && (job.retry != nil || id == back?.frontID || id == backJobID))
+  }
+
   func forgetRetry(_ id: UUID) {
-    guard !busy, let i = history.firstIndex(where: { $0.id == id }), history[i].canRetry else {
+    guard !busy, canReleaseLocal(id), let i = history.firstIndex(where: { $0.id == id }) else {
       return
     }
-    if id == backJobID { discardBack() } else { history[i].retry = nil }
+    if id == backJobID || id == back?.frontID { discardBack() } else { history[i].retry = nil }
   }
 
   func retry(_ id: UUID) {
@@ -942,7 +1065,9 @@ enum Spool {
         note = tr("Preparation canceled")
       } catch {
         self.error = error.localizedDescription
-        note = tr("Submission failed. Check the print queue before retrying.")
+        note =
+          error is SubmissionBlock
+          ? tr("No job was sent.") : tr("Submission failed. Check the print queue before retrying.")
       }
     }
   }
@@ -960,12 +1085,14 @@ enum Spool {
     }
     let number: Int32
     do {
-      number = try await Task.detached { try send(request, files.front) }.value
+      number = try await Task.detached { try send(request, files.front, nil) }.value
     } catch {
       if pass == .fronts {
-        if error is QueueUnavailable { clearRecovery() } else { restoreBack() }
+        if error is SubmissionBlock { clearRecovery() } else { restoreBack() }
       }
-      note = tr("Submission failed. Check the print queue before retrying.")
+      note =
+        error is SubmissionBlock
+        ? tr("No job was sent.") : tr("Submission failed. Check the print queue before retrying.")
       throw error
     }
     let job = TrackedJob(queue: request.queue, number: number, pass: pass, retry: data)
@@ -1042,18 +1169,9 @@ enum Spool {
       uncertainBack = true
       note = tr("Submitting to CUPS…")
       do {
-        let number = try await Task.detached { () throws -> Int32? in
-          guard gate.begin() else { return nil }
-          return try send(pending.request, pending.files.back)
+        let number = try await Task.detached {
+          try send(pending.request, pending.files.back, gate)
         }.value
-        guard let number else {
-          if back != nil && !backConflict {
-            attempt { try store.save(original) }
-            uncertainBack = original.sendingBack
-            note = tr("Backs not sent")
-          }
-          return
-        }
         let data = RetryData(request: pending.request, files: pending.files)
         let job = TrackedJob(
           queue: pending.request.queue, number: number, pass: .backs, retry: data)
@@ -1074,6 +1192,16 @@ enum Spool {
           trialQueue = pending.request.queue
           showCalibration = true
         }
+      } catch let block as SubmissionBlock {
+        guard back?.taskID == pending.taskID, !backConflict else { return }
+        do { try store.save(original) } catch {
+          damagedRecovery = true
+          self.error = error.localizedDescription
+          return
+        }
+        uncertainBack = original.sendingBack
+        note = tr("No job was sent.")
+        if block != .canceled { error = block.localizedDescription }
       } catch {
         if let i = history.firstIndex(where: { $0.id == previous }) {
           history[i].retry = nil

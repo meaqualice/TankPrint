@@ -2,7 +2,7 @@
 
 # TankPrint
 
-[简体中文](README.md) · **English** · [Download v0.6.2](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.2) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
+[简体中文](README.md) · **English** · [Download v0.6.3](https://github.com/meaqualice/TankPrint/releases/tag/v0.6.3) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
 
 Queue PDFs, photos and Word documents, select pages across files, preview the layout and print or export a PDF. TankPrint uses your existing macOS print queues. Available features depend on the capabilities reported by CUPS and the printer.
 
@@ -16,7 +16,7 @@ The built-in sample works offline. The printer in these screenshots was unreacha
 2. Open TankPrint. For DOCX files, install [Microsoft Word](https://www.microsoft.com/microsoft-365/word) or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). PDFs and images work without either converter.
 3. Choose **TankPrint → Check for Updates…** or **Settings → Software updates** to check the latest stable GitHub release. A newer version opens from a link in Settings. Finish any pending print jobs and export drafts you need to keep, then quit TankPrint before replacing the app.
 
-**Before upgrading to v0.6.2, finish pending backs with the previous version.** Older recovery files lack the new integrity checks. They are kept but cannot be printed from the new version.
+**Before upgrading to v0.6.3, finish pending backs with the previous version.** Recovery records from v0.6.2 and earlier lack the queue fingerprint. They are kept but cannot be printed from the new version.
 
 This build is ad hoc signed and has not been notarized by Apple. macOS may block it. You can also [build from source](#build-and-test). Both architecture slices are checked during packaging. Intel hardware and a clean installation on a fresh Mac have not been tested.
 
@@ -37,6 +37,9 @@ grep 'macOS-universal\.zip$' SHA256SUMS.txt | shasum -a 256 -c -
 The app follows the system language by default. Choose English or Simplified Chinese under **Settings → Language / 语言**. Existing preset names are preserved.
 
 ## Files, layouts and presets
+
+- If only some files open, review both lists and choose whether to import the successful files. Shift selection follows the source page across reordering and draft restoration.
+- Export checks the selected originals before and after rendering. If a PDF or image changes, cancel to reimport or explicitly export the imported copies. DOCX checks remain mandatory. Choose a destination outside the originals in both windows and their drafts.
 
 - Open or drop PDFs, JPEG, PNG, HEIC, TIFF and unencrypted DOCX files. Convert multipage TIFF files to PDF first. Change the file order from the toolbar.
 - Page numbers run across files. If the first document has five pages, `4-7` selects its last two pages and the next document’s first two pages. Each file starts on a new sheet. Reordering files keeps selections tied to the original documents.
@@ -62,6 +65,9 @@ To add TankPrint to the macOS PDF menu, move it to its permanent location first,
 | Settings | ⌘, |
 
 ## Printing and recovery
+
+- Each pass, recovery and retry checks the queue identity and current capabilities before sending. Check the printer and review settings again if paper, margins, media combinations or output options change. The fingerprint uses CUPS identifiers, the device URI and model. Missing identifiers or a mismatch block submission. Replacement devices with identical reported identifiers and addresses may be indistinguishable.
+- Open **Print Jobs** from either toolbar to manage both windows by source, even after closing a document window. For an unknown job, refresh manually or choose **Remove Local Copy**. This only removes retry and recovery data. Use **Cancel Job** to request cancellation in the system queue.
 
 - Select a queue before choosing paper, tray, quality, color and duplex options. TankPrint queries CUPS and, where possible, the IPP device. When capabilities are unknown, basic settings and manual duplex remain available. Review adjusted presets after changing queues.
 - Check page ranges, sheet counts and warnings before submitting. If an original has changed, remove it and import it again. Missing margins, unlisted media combinations and scaling can affect clipping.
@@ -103,6 +109,6 @@ Run `./Tests/benchmark.sh` to benchmark print preparation. After the offline tes
 ./build/update-check --live
 ```
 
-Use `./Tools/package.sh v0.6.2` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
+Use `./Tools/package.sh v0.6.3` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
 
 [Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Performance](docs/performance.md) · [Acknowledgements](README.md#参考项目) · [License](LICENSE)

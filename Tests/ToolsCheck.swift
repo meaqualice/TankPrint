@@ -89,7 +89,7 @@ import PDFKit
     job: Submission(queue: "Test", options: o, copies: 1, profile: caps),
     printer: printer, state: .refusing, adjustment: "", rangeError: nil)
   precondition(
-    blocked.errors.count == 1 && blocked.warnings.count == 3
+    blocked.errors.count == 2 && blocked.warnings.count == 3
       && blocked.files.first?.contains("1–4") == true)
   precondition(caps.mediaConflict(o))
   o.feed = "tray-1"

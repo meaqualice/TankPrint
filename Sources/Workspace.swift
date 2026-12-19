@@ -25,7 +25,8 @@ import SwiftUI
 
 extension Studio {
   var idle: Bool {
-    !busy && back == nil && !confirm && !showCalibration && !showFiles && !savePreset
+    !busy && importReview == nil && back == nil && !confirm && !showCalibration && !showFiles
+      && !savePreset
       && !showLargePreview && error.isEmpty && !damagedRecovery
   }
 

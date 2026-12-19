@@ -192,6 +192,7 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
   precondition(q.pendingImports.count == 2 && q.docs.first?.id == src.id)
   q.busy = false
   q.processImports()
+  try await idle(q)
   precondition(q.docs.first?.name == "back.pdf" && q.hasDraft)
   q.thumbnails = false
   q.boundary = false

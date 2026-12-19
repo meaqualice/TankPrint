@@ -216,6 +216,7 @@ struct Source: Identifiable {
   let document: PDFDocument
   var word: WordReference? = nil
   private var original: (URL, Data)?
+  var originalURL: URL? { word?.url ?? original?.0 }
   let drawLock = NSLock()
   func verifyOriginal() throws {
     if let word { try WordConverter.shared.verify(word) }
@@ -532,5 +533,55 @@ enum PageRanges {
     IndexSet(pages).rangeView.map { r in
       r.count == 1 ? String(r.lowerBound + 1) : "\(r.lowerBound+1)–\(r.upperBound)"
     }.joined(separator: AppLanguage.isEnglish ? ", " : "、")
+  }
+}
+
+// Write beside the destination so the final replacement is atomic. An imported
+// snapshot may be exported under another name only after explicit confirmation.
+struct PDFExport {
+  enum Conflict: Error {
+    case original
+    case changed(String)
+  }
+  let docs: [Source]
+  let faces: [Face]
+  let options: Options
+  let protected: [URL]
+
+  func write(to destination: URL, useSnapshot: Bool = false) throws {
+    func check() throws {
+      try Task.checkCancellation()
+      let target = destination.standardizedFileURL.resolvingSymlinksInPath()
+      let fm = FileManager.default
+      func fileID(_ url: URL) -> [UInt64]? {
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+          let device = attrs[.systemNumber] as? NSNumber,
+          let inode = attrs[.systemFileNumber] as? NSNumber
+        else { return nil }
+        return [device.uint64Value, inode.uint64Value]
+      }
+      let id = fileID(target)
+      for original in protected + docs.compactMap(\.originalURL) {
+        let source = original.standardizedFileURL.resolvingSymlinksInPath()
+        guard source != target, id == nil || fileID(source) != id else { throw Conflict.original }
+      }
+      for index in Set(faces.map(\.doc)) {
+        let source = docs[index]
+        if source.word != nil {
+          try source.verifyOriginal()
+        } else if !useSnapshot {
+          do { try source.verifyOriginal() } catch { throw Conflict.changed(source.name) }
+        }
+      }
+    }
+    try check()
+    let temporary = destination.deletingLastPathComponent().appendingPathComponent(
+      "." + UUID().uuidString + ".pdf")
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    try Renderer.write(docs, faces, options, to: temporary)
+    try check()
+    guard rename(temporary.path, destination.path) == 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
   }
 }

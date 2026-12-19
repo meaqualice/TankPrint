@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Printer: Identifiable, Equatable {
@@ -9,6 +10,12 @@ struct Printer: Identifiable, Equatable {
   let reportedOffline: Bool
   let network: Bool
   var reasons = ""
+  // Store a fingerprint only. A device URI may contain private network details.
+  var identity: Data?
+  static func fingerprint(uuid: String, uri: String, model: String) -> Data? {
+    guard !uuid.isEmpty || !uri.isEmpty else { return nil }
+    return Data(SHA256.hash(data: Data([uuid, uri, model].joined(separator: "\0").utf8)))
+  }
   var issue: String? {
     if reasons.contains("media-empty") || reasons.contains("media-needed") {
       return tr("Out of paper")
@@ -87,7 +94,10 @@ enum PrinterService {
         paused: option("printer-state") == "5" || reasons.contains("paused"),
         accepting: option("printer-is-accepting-jobs") != "false",
         reportedOffline: reasons.contains("offline") || reasons.contains("not-connected"),
-        network: ipp, reasons: reasons)
+        network: ipp, reasons: reasons,
+        identity: Printer.fingerprint(
+          uuid: option("printer-uuid"), uri: option("device-uri"),
+          model: option("printer-make-and-model")))
     }.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
   }
   static func inspect(_ printer: Printer) -> (DeviceState, PrinterCapabilities) {
@@ -96,9 +106,12 @@ enum PrinterService {
     defer { cupsFreeDests(1, dest) }
     var queue = PrinterCapabilities()
     if let response = tp_attributes(dest, 0) {
-      queue = IPPAttributes(response).capabilities()
+      let attributes = IPPAttributes(response)
+      queue = attributes.capabilities()
       queue.fromQueue = true
+      let refused = attributes.state == .refusing
       ippDelete(response)
+      if refused { return (.refusing, queue) }
     }
     guard printer.network else { return (fallback, queue) }
     guard let response = tp_attributes(dest, 1) else { return (.unreachable, queue) }

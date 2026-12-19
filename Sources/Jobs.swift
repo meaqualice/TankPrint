@@ -42,12 +42,40 @@ struct PendingBack {
   let request: Submission
 }
 
-struct QueueUnavailable: LocalizedError {
+// All these failures occur before cupsPrintFile2. They must never create
+// an unacknowledged job or consume an existing retry.
+enum SubmissionBlock: LocalizedError {
+  case unavailable, replaced, unknown, refused, unsupported, changed, canceled
   var errorDescription: String? {
-    tr(
-      "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
-    )
+    switch self {
+    case .unavailable:
+      return tr(
+        "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
+      )
+    case .replaced:
+      return tr(
+        "The queue identity changed or cannot be verified. Check the printer and start a new job.")
+    case .unknown:
+      return tr(
+        "Cannot verify the previously selected printer capabilities. Refresh and try again.")
+    case .refused: return tr("The printer is not accepting jobs. Check the queue and try again.")
+    case .unsupported:
+      return tr(
+        "The printer no longer supports these settings. Review paper, tray, color, quality and copies."
+      )
+    case .changed: return tr("The print plan changed. Review it again before printing.")
+    case .canceled: return tr("Backs not sent")
+    }
   }
+}
+
+struct PrintTransport {
+  let list: () -> [Printer]
+  let inspect: (Printer) -> (DeviceState, PrinterCapabilities)
+  let spool: (String, URL, [String]) throws -> Int32
+  static let live = PrintTransport(
+    list: PrinterService.list, inspect: PrinterService.inspect,
+    spool: Submission.spool)
 }
 
 struct Submission: Codable, Equatable {
@@ -58,37 +86,69 @@ struct Submission: Codable, Equatable {
   var profile: PrinterCapabilities?
   var feedProfile: FeedProfile?
   var calibrationTrial: Bool?
+  var identity: Data?
   var arguments: [String] {
-    // Older pending backs only store their legacy paper index.
+    // Diagnostics also work before the first capabilities query.
     let caps = profile ?? PrinterCapabilities(papers: Paper.legacy)
     return caps.arguments(for: options) + ["copies=\(copies)", "Collate=True"]
   }
 
-  func validateDuplex(_ current: PrinterCapabilities) throws {
-    guard options.automatic else { return }
-    let checked = current.adjusted(options)
-    guard current.duplexChoices.contains(options.duplex), copies <= current.maxCopies,
-      checked.selectedPaper == options.selectedPaper,
-      checked.mediaType == options.mediaType, checked.feed == options.feed
-    else {
-      throw Problem(tr("Refresh printer capabilities and review the print settings."))
+  func checkedArguments(_ current: PrinterCapabilities) throws -> [String] {
+    guard let reviewed = profile, options.valid, options.fitsGrid else {
+      throw SubmissionBlock.unknown
     }
+    // An empty report is distinct from a negative capability. Basic fallback
+    // printing is allowed only if those same limits were shown at review.
+    if (reviewed.fromQueue && !current.fromQueue) || (reviewed.fromDevice && !current.fromDevice)
+      || (!reviewed.papers.isEmpty && current.papers.isEmpty)
+      || (!reviewed.colors.isEmpty && current.colors.isEmpty && !current.colorConflict)
+      || (!reviewed.quality.isEmpty && current.quality.isEmpty)
+      || (options.automatic && current.sides.isEmpty)
+      || (options.dpi != nil && current.resolutions.isEmpty)
+      || (options.feed != nil && current.sources.isEmpty)
+      || (options.mediaType?.isEmpty == false && current.media.isEmpty)
+      || (reviewed.mediaRules?.isEmpty == false && current.mediaRules?.isEmpty != false)
+    {
+      throw SubmissionBlock.unknown
+    }
+    guard current.maxCopies >= copies, copies >= 1,
+      current.duplexChoices.contains(options.duplex), current.colorChoices.contains(options.color),
+      current.qualityChoices.contains(options.quality), !current.mediaConflict(options)
+    else { throw SubmissionBlock.unsupported }
+    let matched = current.adjusted(options)
+    guard matched.selectedPaper.id == options.selectedPaper.id,
+      matched.feed == options.feed, (matched.mediaType ?? "") == (options.mediaType ?? ""),
+      matched.dpi == options.dpi, matched.optimize == options.optimize,
+      matched.intent == options.intent
+    else { throw SubmissionBlock.unsupported }
+    let fresh = current.arguments(for: options) + ["copies=\(copies)", "Collate=True"]
+    guard matched.selectedPaper == options.selectedPaper, fresh == arguments else {
+      throw SubmissionBlock.changed
+    }
+    return fresh
   }
 
-  func send(_ file: URL) throws -> Int32 {
-    guard let printer = PrinterService.list().first(where: { $0.id == queue && $0.available })
-    else {
-      throw QueueUnavailable()
+  func send(_ file: URL, via transport: PrintTransport, gate: BackDispatch?) throws -> Int32 {
+    func destination() throws -> Printer {
+      guard let printer = transport.list().first(where: { $0.id == queue }), !printer.paused else {
+        throw SubmissionBlock.unavailable
+      }
+      guard printer.accepting else { throw SubmissionBlock.refused }
+      guard let identity, printer.identity == identity else { throw SubmissionBlock.replaced }
+      return printer
     }
-    guard (profile ?? PrinterCapabilities()).duplexChoices.contains(options.duplex),
-      copies <= (profile?.maxCopies ?? 99)
-    else {
-      throw Problem(tr("Refresh printer capabilities and review the print settings."))
-    }
-    if options.automatic {
-      // A queue may have been replaced while rendering, or since a failed job.
-      try validateDuplex(PrinterService.inspect(printer).1)
-    }
+    let (state, current) = transport.inspect(try destination())
+    guard state != .refusing else { throw SubmissionBlock.refused }
+    let fresh = try checkedArguments(current)
+    // Inspection can block on network I/O. Recheck identity and the cancel gate
+    // after it, before the only call that can create a job.
+    _ = try destination()
+    guard gate?.begin() != false else { throw SubmissionBlock.canceled }
+    return try transport.spool(queue, file, fresh)
+  }
+
+  fileprivate static func spool(_ queue: String, _ file: URL, _ arguments: [String]) throws -> Int32
+  {
     var opts: UnsafeMutablePointer<cups_option_t>?
     var count: Int32 = 0
     defer { cupsFreeOptions(count, opts) }

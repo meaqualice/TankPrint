@@ -162,6 +162,10 @@ struct Preflight {
     }
     if !adjustment.isEmpty { warnings.append(adjustment) }
     if let c = job.profile {
+      if !c.fromQueue && !c.fromDevice {
+        warnings.append(
+          tr("Printer capabilities are unknown. Check basic settings before continuing."))
+      }
       let match = c.adjusted(options)
       if !c.duplexChoices.contains(options.duplex) || !(1...c.maxCopies).contains(job.copies)
         || match.selectedPaper.id != options.selectedPaper.id
@@ -171,7 +175,7 @@ struct Preflight {
         errors.append(tr("Refresh printer capabilities and review the print settings."))
       }
       if c.mediaConflict(options) {
-        warnings.append(tr("The printer does not list this paper, tray and media combination."))
+        errors.append(tr("The printer does not list this paper, tray and media combination."))
       }
     }
     if !plan.backs.isEmpty && job.feedProfile == nil {

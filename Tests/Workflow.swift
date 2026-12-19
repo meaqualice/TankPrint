@@ -189,11 +189,11 @@ private final class FakeQueue {
     let encoded = try JSONEncoder().encode(studio.submission)
     let decoded = try JSONDecoder().decode(Submission.self, from: encoded)
     precondition(decoded.arguments == studio.submission.arguments)
-    try decoded.validateDuplex(duplex)
+    _ = try decoded.checkedArguments(duplex)
     do {
-      try decoded.validateDuplex(PrinterCapabilities(sides: ["one-sided"]))
+      _ = try decoded.checkedArguments(PrinterCapabilities(sides: ["one-sided"]))
       fatalError("Duplex capability changed during rendering")
-    } catch is Problem {}
+    } catch is SubmissionBlock {}
     studio.printJob()
     try await idle(studio)
     precondition(

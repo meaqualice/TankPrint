@@ -30,7 +30,9 @@ import Foundation
     guard CommandLine.arguments.contains("--live") else { return }
     let printers = PrinterService.list()
     for p in printers {
-      print(p.id, p.name, p.queueStatus, "default", p.isDefault, "IPP", p.network)
+      print(
+        p.id, p.name, p.queueStatus, "default", p.isDefault, "IPP", p.network,
+        "queue identity available", p.identity != nil)
     }
     let id = Printer.preferred(printers, saved: "")
     if let p = printers.first(where: { $0.id == id }) {

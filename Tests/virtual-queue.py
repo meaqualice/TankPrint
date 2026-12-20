@@ -107,7 +107,7 @@ def main():
         for number, (attrs, document) in server.jobs.items():
             digest = base64.b64encode(hashlib.sha256(document).digest()).decode()
             assert payloads[number-101] == ['payload', '4', digest]
-            expected = {'copies': struct.pack('>I', 2 if number == 101 else 1), 'media': b'iso_a4_210x297mm',
+            expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number == 101 else 1), 'media': b'iso_a4_210x297mm',
                         'sides': b'two-sided-short-edge' if number == 101 else b'one-sided',
                         'outputorder': b'normal', 'number-up': struct.pack('>I', 1), 'print-quality': struct.pack('>I', 5),
                         'media-type': b'stationery', 'media-source': b'tray-1',

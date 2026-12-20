@@ -10,6 +10,9 @@ import PDFKit
     self.settings = settings
     self.selectedQueue = selectedQueue
   }
+  var padding: BlankPolicy {
+    settings.markedQueues.contains(selectedQueue()) ? .mark : .blank
+  }
   var calibration: FeedProfile? { settings.calibrations[selectedQueue()] }
   @Published var thumbnails = false
   @Published var showLargePreview = false
@@ -127,6 +130,7 @@ import PDFKit
     let options: Options
     let selected: IndexSet?
     let single, reverseFirst, rotateSecond: Bool
+    let padding: BlankPolicy
     let copies: Int
   }
   // One full imposition per session. Single-page navigation still shows all
@@ -143,12 +147,12 @@ import PDFKit
       documents: docs.map(\.id), counts: counts, options: layout,
       selected: chosen, single: only, reverseFirst: calibration?.reverseFirst ?? false,
       rotateSecond: calibration?.rotateSecond ?? false,
-      copies: copies)
+      padding: o.duplex == 0 ? .blank : padding, copies: copies)
     if let lastPlan, lastPlan.0 == key { return lastPlan }
     let value = DuplexPlanner(
       counts: key.counts, options: layout, copies: copies,
       reverseFirst: key.reverseFirst, rotateSecond: key.rotateSecond, selection: key.selected,
-      documents: key.documents)
+      documents: key.documents, padding: key.padding)
     planBuilds += 1
     let result = (key, value)
     lastPlan = result
@@ -170,7 +174,7 @@ import PDFKit
     let result = DuplexPlanner(
       counts: key.counts, options: o, copies: copies, current: selected,
       reverseFirst: key.reverseFirst, rotateSecond: key.rotateSecond,
-      selection: selected == nil ? IndexSet() : nil, documents: key.documents)
+      selection: selected == nil ? IndexSet() : nil, documents: key.documents, padding: key.padding)
     singlePlan = (key, index, result)
     return result
   }

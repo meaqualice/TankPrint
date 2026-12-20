@@ -201,9 +201,11 @@ import Foundation
       }
     } catch {
       damagedRecovery = true
-      self.error = tr(
-        "The saved second pass is damaged or from an older version. Check the queue before discarding."
-      )
+      self.error =
+        (error as? PrintSpaceError)?.localizedDescription
+        ?? tr(
+          "The saved second pass is damaged or from an older version. Check the queue before discarding."
+        )
     }
   }
 
@@ -306,17 +308,15 @@ import Foundation
     let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.second.isEmpty ? .single : .first)
     progress = 0
     note = tr("Preparing to print…")
+    let store = recovery
     let worker = Task.detached(priority: .userInitiated) {
       for doc in Set(job.faces.map { $0.doc }) {
         try Task.checkCancellation()
         try sources[doc].verifyOriginal()
       }
       let files = try PrintFiles()
-      for (side, faces, url) in [(pass, job.first, files.front), (.second, job.second, files.back)]
-      where !faces.isEmpty {
-        try Renderer.write(sources, faces, request.options, to: url) { count in
-          Task { @MainActor in self.reportProgress(id, side, count, faces.count) }
-        }
+      try files.render(job, sources: sources, store: store) { side, count, total in
+        Task { @MainActor in self.reportProgress(id, side, count, total) }
       }
       for doc in Set(job.faces.map { $0.doc }) {
         try Task.checkCancellation()
@@ -342,7 +342,7 @@ import Foundation
       } catch {
         self.error = error.localizedDescription
         note =
-          error is SubmissionBlock
+          error is SubmissionBlock || error is PrintSpaceError
           ? tr("No job was sent.") : tr("Submission failed. Check the print queue before retrying.")
       }
     }
@@ -355,6 +355,7 @@ import Foundation
     let send = service.sendFile
     let store = recovery
     note = tr("Submitting to CUPS…")
+    try store.space.require(files.folder)
     var staged: RecoveryStore.Record?
     if pass == .first {
       staged = try await Task.detached { try store.stage(files, request, task: task) }.value
@@ -439,6 +440,7 @@ import Foundation
       record.sendingBack = true
       record.backNumber = nil
       do {
+        try store.space.require(pending.files.folder)
         try store.save(record)
       } catch {
         self.error = error.localizedDescription

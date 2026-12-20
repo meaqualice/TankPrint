@@ -255,6 +255,13 @@ struct Source: Identifiable {
     self.name = name
   }
 }
+enum BlankPolicy: String, Codable {
+  case blank, mark
+  var label: String {
+    self == .mark ? tr("Add a tiny anti-skip mark") : tr("Keep completely blank")
+  }
+}
+
 struct Face {
   let doc: Int
   let cells: [Int?]
@@ -287,14 +294,14 @@ enum Renderer {
   // Print and export write directly to a file. Only previews need a Data buffer.
   static func write(
     _ docs: [Source], _ faces: [Face], _ o: Options, to url: URL,
-    progress: (Int) throws -> Void = { _ in }
+    padding: BlankPolicy = .blank, progress: (Int) throws -> Void = { _ in }
   ) throws {
     try checkSpace(url)
     guard let sink = CGDataConsumer(url: url as CFURL) else {
       throw Problem(tr("Could not create the print PDF."))
     }
     try render(
-      docs, faces, o, preview: false, sink: sink,
+      docs, faces, o, preview: false, sink: sink, padding: padding,
       progress: { done in
         try progress(done)
         try checkSpace(url)
@@ -314,7 +321,7 @@ enum Renderer {
 
   private static func render(
     _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool, sink: CGDataConsumer,
-    progress: (Int) throws -> Void = { _ in }
+    padding: BlankPolicy = .blank, progress: (Int) throws -> Void = { _ in }
   ) throws {
     guard o.fitsGrid else { throw Problem(tr("Reduce spacing or margins to fit this paper.")) }
     var box = CGRect(origin: .zero, size: o.size)
@@ -327,7 +334,20 @@ enum Renderer {
       try autoreleasepool {
         out.beginPDFPage(nil)
         defer { out.endPDFPage() }
-        if [1, 2, 3, 4].contains(o.color) && !face.pages.isEmpty {
+        if face.isPadding {
+          out.setFillColor(gray: 1, alpha: 1)
+          out.fill(box)
+          // Only print streams opt in. A vector square stays black even for
+          // binary output and is independent of content scaling or rotation.
+          if padding == .mark && !preview {
+            let area = o.area
+            guard area.width >= 8, area.height >= 8 else {
+              throw Problem(tr("Reduce spacing or margins to fit this paper."))
+            }
+            out.setFillColor(gray: 0, alpha: 1)
+            out.fill(CGRect(x: area.minX + 3, y: area.minY + 3, width: 2, height: 2))
+          }
+        } else if [1, 2, 3, 4].contains(o.color) {
           let s: CGFloat = preview ? 2 : (o.quality == 2 ? 600 : 300) / 72.0
           let w = Int(ceil(box.width * s))
           let h = Int(ceil(box.height * s))
@@ -342,6 +362,10 @@ enum Renderer {
                   data: nil, width: w, height: height, bitsPerComponent: 8, bytesPerRow: w,
                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
               else { throw Problem(tr("Not enough memory for grayscale conversion.")) }
+              // The physical page can end inside the last pixel. Initialize
+              // the complete band before scaling so its fractional edge is white.
+              bitmap.setFillColor(gray: 1, alpha: 1)
+              bitmap.fill(CGRect(x: 0, y: 0, width: w, height: height))
               bitmap.translateBy(x: 0, y: -CGFloat(start))
               bitmap.scaleBy(x: s, y: s)
               try draw(bitmap, docs, face, o)

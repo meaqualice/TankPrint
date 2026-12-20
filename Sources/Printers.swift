@@ -250,6 +250,14 @@ struct IPPAttributes {
     c.optimization = keys("print-content-optimize-supported")
     c.intent = keys("print-rendering-intent-supported")
     c.scaling = keys("print-scaling-supported")
+    // Optional queue extension. Require both a job attribute and an
+    // advertised Boolean false value, never infer it from the printer model.
+    if keys("job-creation-attributes-supported").contains("skip-blank-pages") {
+      let values: [Bool] = values("skip-blank-pages-supported", IPP_TAG_BOOLEAN) {
+        ippGetBoolean($0, $1) != 0
+      }
+      c.canDisableBlankSkipping = values.contains(false)
+    }
     return c
   }
 }

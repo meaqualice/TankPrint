@@ -147,6 +147,10 @@ private func checkPDFs() throws {
           valid: index == config)
       }
     }
+    let expanded = DuplexPlanner(counts: [32], options: manual, copies: 99)
+    verify(expanded, .f, "99 sets without driver collation", originals([32], copies: 99))
+    precondition(expanded.first.count == 1584 && expanded.second.count == 1584)
+    print("PASS P2 model F ignores hardware collation, 99 ordered sets")
     let seven = DuplexPlanner(counts: [7], options: manual)
     verify(seven, .e, "skip white", originals([7], copies: 1), valid: false)
     let onePass = DuplexPlanner(

@@ -14,19 +14,92 @@ import PDFKit
     let options = Options(color: 1, quality: args[1] == "600" ? 2 : 1, duplex: Int(args[2])!)
     let plan = DuplexPlanner(counts: studio.counts, options: options, copies: Int(args[3])!)
     precondition(plan.first.count + plan.second.count == 32 * (options.manual ? plan.copies : 1))
-    let files = try PrintFiles()
-    let start = ProcessInfo.processInfo.systemUptime
-    var bytes = 0
-    for (faces, url) in [(plan.first, files.front), (plan.second, files.back)] where !faces.isEmpty
-    {
-      try Renderer.write(studio.docs, faces, options, to: url)
-      bytes += try url.resourceValues(forKeys: [.fileSizeKey]).fileSize!
+    let sources = studio.docs
+    let budget = try PrintBudget(plan)
+    func now() -> Double { ProcessInfo.processInfo.systemUptime }
+    let start = now()
+    var previous = start
+    var longest = 0.0
+    func tick() {
+      let t = now()
+      longest = max(longest, t - previous)
+      previous = t
     }
+    let monitor = Task { @MainActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(5))
+        tick()
+      }
+    }
+    defer { monitor.cancel() }
+    let values = try await Task.detached(priority: .userInitiated) {
+      let files = try PrintFiles()
+      defer { withExtendedLifetime(files) {} }
+      let store = RecoveryStore(folder: files.folder.appendingPathComponent("pending"))
+      let stats = RenderStatistics()
+      var peak = 0
+      func sample() throws {
+        let fm = FileManager.default
+        var bytes = 0
+        for folder in [files.folder, store.folder] where fm.fileExists(atPath: folder.path) {
+          for url in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+          where url != store.folder && !url.hasDirectoryPath {
+            bytes += try PrintSpace.size(url)
+          }
+        }
+        peak = max(peak, bytes)
+      }
+      stats.observeFiles = { try sample() }
+      try files.render(plan, sources: sources, store: store, statistics: stats)
+      let bytes =
+        try PrintSpace.size(files.front) + (plan.twoPass ? PrintSpace.size(files.back) : 0)
+      if plan.twoPass {
+        let record = try store.stage(
+          files,
+          Submission(
+            queue: "Benchmark", options: options,
+            copies: plan.copies), task: plan.task)
+        precondition(record.pages == plan.sheets)
+        try sample()
+      }
+      return (bytes, peak, stats.sourceFaces, stats.writtenFaces)
+    }.value
+    tick()
+    monitor.cancel()
+    let elapsed = now() - start
     var usage = rusage()
     getrusage(RUSAGE_SELF, &usage)
+    precondition(values.2 == 32 && values.3 == plan.first.count + plan.second.count)
+    precondition(values.1 >= values.0 && values.1 <= budget.peak)
+    if options.manual && plan.copies == 99 {
+      precondition(plan.first.count == 1584 && plan.second.count == 1584)
+    }
+
+    // Cancel a separate, live preparation after the first expensive face.
+    // Include unwinding the PDF writer and removing the task directory.
+    let (events, signal) = AsyncStream<URL>.makeStream()
+    let cancel = Task.detached {
+      defer { signal.finish() }
+      let files = try PrintFiles()
+      let stats = RenderStatistics()
+      stats.firstRender = { signal.yield(files.folder) }
+      let store = RecoveryStore(folder: files.folder.appendingPathComponent("pending"))
+      try files.render(plan, sources: sources, store: store, statistics: stats)
+    }
+    var iterator = events.makeAsyncIterator()
+    guard let directory = await iterator.next() else { throw Problem("No cancellation sample") }
+    let requested = now()
+    cancel.cancel()
+    do {
+      try await cancel.value
+      fatalError("Cancellation missed the active render")
+    } catch is CancellationError {}
+    let latency = now() - requested
+    precondition(!FileManager.default.fileExists(atPath: directory.path))
     print(
-      args[1], args[2], args[3], plan.sheets, usage.ru_maxrss, bytes,
-      String(format: "%.2f", ProcessInfo.processInfo.systemUptime - start))
+      args[1], args[2], args[3], plan.sheets, usage.ru_maxrss, values.0,
+      String(format: "%.3f", elapsed), values.1, budget.peak, values.2, values.3,
+      String(format: "%.2f %.2f", longest * 1000, latency * 1000))
   }
 
   // Measure through the first rendered preview, not just the import worker.

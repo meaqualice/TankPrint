@@ -390,3 +390,10 @@
 "First pass" = "第一趟";
 "Second pass" = "第二趟";
 "Wait for the first pass to finish and reload the whole stack as shown." = "等第一趟全部出纸，再按图示放回整叠纸。";
+"Add a tiny anti-skip mark" = "添加微小防跳过标记";
+"Keep completely blank" = "保持完全空白";
+"Blank padding" = "双面补白";
+"Padding sides: %@ · %@" = "补白面数 %@ · %@";
+"Blank sheets may still be skipped. Check the stack before continuing." = "打印机仍可能跳过白页或过滤标记，请核对纸张数量。";
+"Print data is too large to estimate safely." = "打印数据过大，无法安全估算所需空间。";
+"Cannot determine free space for printing." = "无法确认打印所需的可用磁盘空间。";

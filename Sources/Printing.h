@@ -39,7 +39,8 @@ static inline ipp_t *tp_query(cups_dest_t *dest, int device, int probe) {
         "media-col-database", "media-type-supported", "media-source-supported",
         "print-color-mode-supported", "print-quality-supported", "printer-resolution-supported",
         "sides-supported", "copies-supported", "print-content-optimize-supported",
-        "print-rendering-intent-supported", "print-scaling-supported"
+        "print-rendering-intent-supported", "print-scaling-supported",
+        "job-creation-attributes-supported", "skip-blank-pages-supported"
     };
     ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes",
                   sizeof(attrs) / sizeof(attrs[0]), NULL, attrs);

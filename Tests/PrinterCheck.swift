@@ -80,6 +80,21 @@ private func checkCapabilities() {
   }
   ippAddCollection(message, IPP_TAG_PRINTER, "media-col-database", item)
   let mono = IPPAttributes(message).capabilities()
+  let duplex = Options(duplex: 1)
+  let control = "skip-blank-pages=false"
+  precondition(!mono.arguments(for: duplex).contains(control))
+  key("job-creation-attributes-supported", "skip-blank-pages")
+  precondition(IPPAttributes(message).capabilities().canDisableBlankSkipping == false)
+  ippAddBoolean(message, IPP_TAG_PRINTER, "skip-blank-pages-supported", 0)
+  var explicit = IPPAttributes(message).capabilities()
+  precondition(explicit.canDisableBlankSkipping == true)
+  precondition(!mono.merging(explicit).arguments(for: duplex).contains(control))
+  explicit.fromQueue = true
+  precondition(explicit.arguments(for: duplex).contains(control))
+  precondition(!explicit.arguments(for: Options()).contains(control))
+  let skipConflict = PrinterCapabilities(canDisableBlankSkipping: false, fromDevice: true)
+  precondition(!explicit.merging(skipConflict).arguments(for: duplex).contains(control))
+  print("PASS P2 队列显式声明可关闭跳白、未知能力、单面和设备冲突保护")
   precondition(mono.papers.count == 1 && mono.maxCopies == 15)
   precondition(mono.duplexChoices == [0, 1, 2, 3] && mono.colorChoices == [1, 2])
   precondition(mono.resolutions == ["600x1200dpi"] && mono.qualityChoices == [1])

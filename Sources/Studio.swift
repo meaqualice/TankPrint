@@ -242,10 +242,14 @@ import UniformTypeIdentifiers
     device.installCapabilities(profile)
     applySettings(o)
   }
+  var padding: BlankPolicy {
+    get { document.padding }
+    set { context.settings.setPadding(newValue, for: queue) }
+  }
   var submission: Submission {
     Submission(
       queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration,
-      identity: printer?.identity)
+      identity: printer?.identity, padding: o.duplex != 0 && padding == .mark ? .mark : nil)
   }
   var copyLimit: Int { o.manual ? 99 : capabilities.maxCopies }
   var canSubmit: Bool {

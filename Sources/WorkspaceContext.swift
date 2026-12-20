@@ -31,10 +31,17 @@ import Foundation
   @Published var defaultName: String {
     didSet { defaults.set(defaultName, forKey: "defaultName") }
   }
+  @Published private(set) var markedQueues: Set<String>
+  func setPadding(_ policy: BlankPolicy, for queue: String) {
+    guard !queue.isEmpty else { return }
+    if policy == .mark { markedQueues.insert(queue) } else { markedQueues.remove(queue) }
+    defaults.set(markedQueues.sorted(), forKey: "markedPaddingQueues")
+  }
   @Published private(set) var calibrations = [String: FeedProfile]()
 
   init(defaults d: UserDefaults) {
     defaults = d
+    markedQueues = Set(d.stringArray(forKey: "markedPaddingQueues") ?? [])
     language = AppLanguage(rawValue: d.string(forKey: AppLanguage.key) ?? "") ?? .system
     engine = DocumentEngine(rawValue: d.string(forKey: "docxEngine") ?? "") ?? .word
     if let data = d.data(forKey: "presets"),

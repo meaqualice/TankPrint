@@ -390,3 +390,10 @@
 "First pass" = "First pass";
 "Second pass" = "Second pass";
 "Wait for the first pass to finish and reload the whole stack as shown." = "Wait for the first pass to finish and reload the whole stack as shown.";
+"Add a tiny anti-skip mark" = "Add a tiny anti-skip mark";
+"Keep completely blank" = "Keep completely blank";
+"Blank padding" = "Blank padding";
+"Padding sides: %@ · %@" = "Padding sides: %@ · %@";
+"Blank sheets may still be skipped. Check the stack before continuing." = "Blank sheets may still be skipped. Check the stack before continuing.";
+"Print data is too large to estimate safely." = "Print data is too large to estimate safely.";
+"Cannot determine free space for printing." = "Cannot determine free space for printing.";

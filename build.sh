@@ -7,19 +7,19 @@ common=(-O -parse-as-library -swift-version 5 -module-cache-path "$CLANG_MODULE_
 flags=("${common[@]}" -target "$(uname -m)-apple-macosx14.0")
 if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/DuplexPlanner.swift Tests/Test.swift -o build/check
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/DuplexPlanner.swift Sources/PrintResources.swift Tests/Test.swift -o build/check
   build/check
   # Standalone physical oracle, with no application sources or CUPS transport.
   xcrun swiftc "${flags[@]}" Tests/{PhysicalPrinterSimulator,PhysicalPrinterPDF,PhysicalPrinterCheck}.swift -o build/physical-printer
   build/physical-printer
-  xcrun swiftc "${flags[@]}" -D PLANNER_CHECK Sources/{Localization,Word,Core,DuplexPlanner}.swift Tests/{PhysicalPrinterSimulator,PhysicalPrinterPDF,PhysicalPrinterCheck,DuplexPlannerCheck}.swift -o build/planner-check
+  xcrun swiftc "${flags[@]}" -D PLANNER_CHECK Sources/{Localization,Word,Core,DuplexPlanner,PrintResources}.swift Tests/{PhysicalPrinterSimulator,PhysicalPrinterPDF,PhysicalPrinterCheck,DuplexPlannerCheck}.swift -o build/planner-check
   build/planner-check
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/DuplexPlanner.swift Sources/Studio.swift Sources/WorkspaceContext.swift Sources/DocumentSession.swift Sources/QueueService.swift Sources/PrintJobManager.swift Sources/BackgroundRead.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/DuplexSafety.swift Tests/Reliability.swift Tests/VirtualQueue.swift Tests/Responsiveness.swift Tests/SessionBoundaries.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/DuplexPlanner.swift Sources/PrintResources.swift Sources/Studio.swift Sources/WorkspaceContext.swift Sources/DocumentSession.swift Sources/QueueService.swift Sources/PrintJobManager.swift Sources/BackgroundRead.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/PrintResourcesCheck.swift Tests/Workflow.swift Tests/DuplexSafety.swift Tests/Reliability.swift Tests/VirtualQueue.swift Tests/Responsiveness.swift Tests/SessionBoundaries.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
   build/sample -interfaceLanguage zh-Hans
   python3 Tests/virtual-queue.py ./build/sample
   python3 Tests/fixture.py
   cp Resources/Word.applescript build/Word.applescript
-  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Core.swift Sources/Word.swift Sources/DuplexPlanner.swift Tests/WordCheck.swift -o build/word-check
+  xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Core.swift Sources/Word.swift Sources/DuplexPlanner.swift Sources/PrintResources.swift Tests/WordCheck.swift -o build/word-check
   build/word-check -interfaceLanguage zh-Hans
   bash Tests/printer-check.sh
   build/printer-check

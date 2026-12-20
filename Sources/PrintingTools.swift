@@ -100,7 +100,7 @@ struct ReviewInputs: Equatable {
 
   func changes(from old: ReviewInputs) -> [String] {
     var changes = [String]()
-    if job.feedProfile != old.job.feedProfile {
+    if job.feedProfile != old.job.feedProfile || job.padding != old.job.padding {
       changes.append(tr("Duplex settings changed. Check both passes."))
     }
     if job.queue != old.job.queue || printer != old.printer || state != old.state
@@ -122,6 +122,7 @@ extension DuplexPlanner {
   // Validate the exact same inputs before preflight and before rendering.
   func matches(_ job: Submission, _ sources: [Source]) -> Bool {
     version == Self.format && options == job.options
+      && padding == (job.padding ?? .blank)
       && copies == job.copies && (1...99).contains(copies)
       && reverseFirst == (job.feedProfile?.reverseFirst ?? false)
       && rotateSecond == (job.feedProfile?.rotateSecond ?? false)

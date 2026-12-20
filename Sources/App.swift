@@ -581,6 +581,12 @@ struct StudioView: View {
       Section {
         DisclosureGroup(tr("Advanced"), isExpanded: $s.advanced) {
           LayoutControls(s: s)
+          if s.o.duplex != 0 {
+            Picker(tr("Blank padding"), selection: $s.padding) {
+              Text(BlankPolicy.blank.label).tag(BlankPolicy.blank)
+              Text(BlankPolicy.mark.label).tag(BlankPolicy.mark)
+            }.disabled(s.queue.isEmpty)
+          }
           if s.o.up == 1 {
             pick(tr("Scaling"), \.fit, [tr("Fit to page"), tr("Actual size"), tr("Fill page")])
           } else {

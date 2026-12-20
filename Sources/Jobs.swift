@@ -13,6 +13,27 @@ final class PrintFiles: Sendable {
       at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   }
   deinit { try? FileManager.default.removeItem(at: folder) }
+
+  func render(
+    _ plan: DuplexPlanner, sources: [Source], store: RecoveryStore,
+    statistics: RenderStatistics? = nil,
+    progress: (TrackedJob.Pass, Int, Int) -> Void = { _, _, _ in }
+  ) throws {
+    try Task.checkCancellation()
+    try store.space.checkStart(plan, work: folder, recovery: store.folder)
+    let firstPass: TrackedJob.Pass = plan.automatic ? .automatic : (plan.twoPass ? .first : .single)
+    for (pass, stream, url) in [(firstPass, plan.first, front), (.second, plan.second, back)]
+    where !stream.isEmpty {
+      try Renderer.write(
+        sources, stream, plan.options, to: url, space: store.space, statistics: statistics
+      ) { count in
+        if count == stream.count || count % max(1, stream.count / 100) == 0 {
+          progress(pass, count, stream.count)
+        }
+      }
+    }
+    try Task.checkCancellation()
+  }
 }
 
 // The last cancellation point is on the worker, immediately before invoking
@@ -89,6 +110,7 @@ struct Submission: Codable, Equatable {
   var feedProfile: FeedProfile?
   var calibrationTrial: Bool?
   var identity: Data?
+  var padding: BlankPolicy?
   var deviceCopies: Int { options.manual ? 1 : copies }
   var arguments: [String] {
     // Diagnostics also work before the first capabilities query.
@@ -280,6 +302,7 @@ struct RecoveryStore {
       for: .applicationSupportDirectory,
       in: .userDomainMask)[0].appendingPathComponent("local.tankprint.desktop/Pending"))
   let folder: URL
+  var space = PrintSpace()
   private var manifest: URL { folder.appendingPathComponent("job.json") }
   var exists: Bool { FileManager.default.fileExists(atPath: folder.path) }
 
@@ -305,7 +328,10 @@ struct RecoveryStore {
 
   func stage(_ files: PrintFiles, _ request: Submission, task: UUID = UUID()) throws -> Record {
     let fm = FileManager.default
-    let staging = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    let parent = folder.deletingLastPathComponent()
+    try space.require(
+      parent, PrintBudget.sum(PrintSpace.size(files.back), PrintBudget.manifest * 2))
+    let staging = parent.appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(
       at: staging, withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
@@ -319,12 +345,19 @@ struct RecoveryStore {
       request: request, version: DuplexPlanner.format, taskID: task,
       pages: first.numberOfPages, digest: try Self.digest(files.back))
     try record.verify(saved)
-    try RecoveryStore(folder: staging).save(record)
+    try RecoveryStore(folder: staging, space: space).save(record)
+    try space.require(staging, PrintBudget.manifest)
     try fm.moveItem(at: staging, to: folder)
     return record
   }
   func save(_ record: Record) throws {
-    try JSONEncoder().encode(record).write(to: manifest, options: .atomic)
+    let data = try JSONEncoder().encode(record)
+    // Always try to persist an acknowledgement or conflict even if free
+    // space has fallen below the preparation floor after spooling.
+    if record.sendingBack && !record.conflict {
+      try space.require(folder, PrintBudget.sum(data.count, PrintBudget.manifest))
+    }
+    try data.write(to: manifest, options: .atomic)
   }
   func read() throws -> Record {
     let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
@@ -339,7 +372,10 @@ struct RecoveryStore {
   func restore() throws -> (Record, PrintFiles) {
     let record = try read()
     let files = try PrintFiles()
-    try FileManager.default.copyItem(at: folder.appendingPathComponent("back.pdf"), to: files.back)
+    let saved = folder.appendingPathComponent("back.pdf")
+    try space.require(files.folder, PrintSpace.size(saved))
+    try FileManager.default.copyItem(at: saved, to: files.back)
+    try space.require(files.folder)
     try record.verify(files.back)
     return (record, files)
   }

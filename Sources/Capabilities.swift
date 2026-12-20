@@ -29,6 +29,7 @@ struct PrinterCapabilities: Codable, Equatable {
   var optimization: [String] = []
   var intent: [String] = []
   var scaling: [String] = []
+  var canDisableBlankSkipping: Bool?
   var maxCopies = 99
   var colorConflict = false
   var fromQueue = false
@@ -109,6 +110,9 @@ struct PrinterCapabilities: Codable, Equatable {
     result.optimization = shared(optimization, device.optimization)
     result.intent = shared(intent, device.intent)
     result.scaling = shared(scaling, device.scaling)
+    // Jobs go through the queue. A direct device probe alone cannot grant
+    // permission to forward an extension the queue did not advertise.
+    if device.canDisableBlankSkipping == false { result.canDisableBlankSkipping = false }
     // Driver media and tray names may be aliases, not raw device keywords.
     if media.isEmpty { result.media = device.media }
     if sources.isEmpty { result.sources = device.sources }
@@ -155,6 +159,9 @@ struct PrinterCapabilities: Codable, Equatable {
       "sides=" + o.sides, "number-up=1", "outputorder=normal",
       "media=" + o.selectedPaper.id,
     ]
+    if o.duplex != 0 && fromQueue && canDisableBlankSkipping == true {
+      result.append("skip-blank-pages=false")
+    }
     if scaling.contains("none") { result.append("print-scaling=none") }
     if let value = o.mediaType, !value.isEmpty { result.append("media-type=" + value) }
     if let value = o.feed { result.append("media-source=" + value) }

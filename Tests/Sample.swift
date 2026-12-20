@@ -162,6 +162,7 @@ import PDFKit
     try await checkSessionBoundaries()
     try await checkAutomaticDuplex()
     try await checkTools()
+    try await checkPrintResources()
     try await checkWorkspace()
   }
 }

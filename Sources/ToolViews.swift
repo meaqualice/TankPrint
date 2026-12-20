@@ -30,6 +30,11 @@ struct PrintReview: View {
               Label(report.warnings[i], systemImage: "exclamationmark.triangle").foregroundStyle(
                 .orange)
             }
+            if checked.plan.blanks > 0 {
+              Text(tr("Padding sides: %@ · %@", checked.plan.blanks, checked.plan.padding.label))
+              Text(tr("Blank sheets may still be skipped. Check the stack before continuing."))
+                .font(.caption).foregroundStyle(.secondary)
+            }
             if !checked.plan.second.isEmpty {
               if let profile = checked.inputs.job.feedProfile { FeedGuide(profile: profile) }
               Text(

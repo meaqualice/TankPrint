@@ -13,7 +13,8 @@ import PDFKit
   let profile = PrinterCapabilities(
     papers: [.a4], media: ["stationery"], sources: ["tray-1"],
     resolutions: ["600dpi"], quality: [2], colors: ["color"],
-    sides: ["one-sided", "two-sided-short-edge"], scaling: ["none"], maxCopies: 4, fromQueue: true)
+    sides: ["one-sided", "two-sided-short-edge"], scaling: ["none"], canDisableBlankSkipping: true,
+    maxCopies: 4, fromQueue: true)
   let transport = PrintTransport(
     list: { [printer] }, inspect: { _ in (.ready, profile) },
     spool: { queue, file, args in

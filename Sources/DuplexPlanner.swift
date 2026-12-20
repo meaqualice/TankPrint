@@ -112,6 +112,8 @@ struct DuplexPlanner {
   let layout: SheetPlan
   let reverseFirst: Bool
   let rotateSecond: Bool
+  let padding: BlankPolicy
+  var manualCopies: Int { options.manual ? copies : 1 }
   var faces: [Face] { layout.faces }
   var automatic: Bool { options.automatic }
   var sheets: Int { (1...99).contains(copies) ? layout.set.count * copies : 0 }
@@ -121,12 +123,13 @@ struct DuplexPlanner {
   init(
     counts: [Int], options: Options, copies: Int = 1, current: (Int, Int)? = nil,
     reverseFirst: Bool = false, rotateSecond: Bool = false, selection: IndexSet? = nil,
-    documents: [UUID]? = nil
+    documents: [UUID]? = nil, padding: BlankPolicy = .blank
   ) {
     self.options = options
     self.copies = copies
     self.reverseFirst = reverseFirst
     self.rotateSecond = rotateSecond
+    self.padding = options.duplex == 0 ? .blank : padding
     layout = SheetPlan(
       counts: counts, documents: documents ?? counts.map { _ in UUID() },
       options: options, current: current, selection: selection)
@@ -209,22 +212,45 @@ struct DuplexPlanner {
 extension Renderer {
   static func write(
     _ docs: [Source], _ stream: DuplexPlanner.Stream, _ o: Options, to url: URL,
+    space: PrintSpace = PrintSpace(), statistics: RenderStatistics? = nil,
     progress: (Int) throws -> Void = { _ in }
   ) throws {
     guard o == stream.plan.options, !stream.isEmpty else {
       throw Problem(tr("The print plan changed. Review it again before printing."))
     }
-    guard o.manual && stream.plan.copies > 1 else {
-      return try write(docs, Array(stream), o, to: url, progress: progress)
+    let folder = url.deletingLastPathComponent()
+    let budget = try PrintBudget(stream.plan)
+    let padding = stream.plan.padding
+    try Task.checkCancellation()
+    try space.require(folder, PrintBudget.sum(budget.first, budget.cache))
+    var complete = false
+    defer { if !complete { try? FileManager.default.removeItem(at: url) } }
+    guard stream.plan.manualCopies > 1 else {
+      try write(docs, Array(stream), o, to: url, padding: padding) { done in
+        statistics?.rendered(stream[done - 1])
+        statistics?.wrote()
+        try progress(done)
+        try space.require(folder)
+      }
+      try statistics?.observeFiles?()
+      try space.require(folder)
+      complete = true
+      return
     }
-    let cache = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".pdf")
+    let cache = folder.appendingPathComponent(UUID().uuidString + ".pdf")
     defer { try? FileManager.default.removeItem(at: cache) }
     let count = stream.plan.layout.set.count
-    try write(docs, Array(stream.prefix(count)), o, to: cache)
+    try write(docs, Array(stream.prefix(count)), o, to: cache, padding: padding) { done in
+      statistics?.rendered(stream[done - 1])
+      try space.require(folder, budget.first)
+    }
+    try Task.checkCancellation()
+    let actual = try PrintSpace.size(cache)
+    try space.require(
+      folder, PrintBudget.sum(actual, PrintBudget.product(stream.count, PrintBudget.pageRecord)))
     guard let set = CGPDFDocument(cache as CFURL), set.numberOfPages == count else {
       throw Problem(tr("Could not create the print PDF."))
     }
-    try checkSpace(url)
     var box = CGRect(origin: .zero, size: o.size)
     guard let sink = CGDataConsumer(url: url as CFURL),
       let out = CGContext(consumer: sink, mediaBox: &box, nil)
@@ -243,12 +269,17 @@ extension Renderer {
           out.drawPDFPage(page)
           out.endPDFPage()
         }
+        statistics?.wrote()
         try progress(index + 1)
-        try checkSpace(url)
+        try space.require(
+          folder, PrintBudget.product(stream.count - index - 1, PrintBudget.pageRecord))
       }
     }
     guard CGPDFDocument(url as CFURL)?.numberOfPages == stream.count else {
       throw Problem(tr("Could not create the print PDF."))
     }
+    try statistics?.observeFiles?()
+    try space.require(folder)
+    complete = true
   }
 }

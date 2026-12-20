@@ -18,7 +18,26 @@ struct QueueService {
     control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
   ) {
     self.diagnostics = diagnostics
-    self.readJobs = readJobs
+    // Never accept status from a replacement queue as proof of completion.
+    self.readJobs = { jobs in
+      let tracked = jobs.filter { $0.deviceID != nil }
+      guard !tracked.isEmpty else { return readJobs(jobs) }
+      let before = transport.list()
+      var result = readJobs(jobs)
+      let after = transport.list()
+      for job in tracked {
+        for list in [before, after] {
+          guard let device = list.first(where: { $0.id == job.queue }),
+            let fingerprint = device.identity
+          else {
+            result.unavailable.insert(job.id)
+            continue
+          }
+          if job.deviceID != fingerprint { result.conflicts.insert(job.id) }
+        }
+      }
+      return result
+    }
     self.transport = transport
     self.sendFile = { job, file, gate in
       if let send {
@@ -27,7 +46,14 @@ struct QueueService {
       }
       return try job.send(file, via: transport, gate: gate)
     }
-    self.controlJob = control
+    self.controlJob = { action, job in
+      if let original = job.deviceID,
+        transport.list().first(where: { $0.id == job.queue })?.identity != original
+      {
+        throw SubmissionBlock.replaced
+      }
+      try control(action, job)
+    }
   }
 }
 

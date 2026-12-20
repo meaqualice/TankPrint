@@ -12,7 +12,7 @@ struct SourcePage: Hashable {
 // One reading-order set, shared by all copies. Pairing restarts at every
 // document boundary. Reading faces exclude printer-only padding.
 struct SheetPlan {
-  struct Sheet {
+  struct Sheet: Codable, Equatable {
     let number: Int  // one-based within this document
     let front: Face
     let back: Face
@@ -123,8 +123,9 @@ struct DuplexPlanner {
   init(
     counts: [Int], options: Options, copies: Int = 1, current: (Int, Int)? = nil,
     reverseFirst: Bool = false, rotateSecond: Bool = false, selection: IndexSet? = nil,
-    documents: [UUID]? = nil, padding: BlankPolicy = .blank
+    documents: [UUID]? = nil, padding: BlankPolicy = .blank, task: UUID = UUID()
   ) {
+    self.task = task
     self.options = options
     self.copies = copies
     self.reverseFirst = reverseFirst

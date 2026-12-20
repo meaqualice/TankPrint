@@ -14,11 +14,12 @@ final class PrintFiles: Sendable {
   }
   deinit { try? FileManager.default.removeItem(at: folder) }
 
+  @discardableResult
   func render(
     _ plan: DuplexPlanner, sources: [Source], store: RecoveryStore,
     statistics: RenderStatistics? = nil,
     progress: (TrackedJob.Pass, Int, Int) -> Void = { _, _, _ in }
-  ) throws {
+  ) throws -> RenderedPair? {
     try Task.checkCancellation()
     try store.space.checkStart(plan, work: folder, recovery: store.folder)
     let firstPass: TrackedJob.Pass = plan.automatic ? .automatic : (plan.twoPass ? .first : .single)
@@ -33,12 +34,67 @@ final class PrintFiles: Sendable {
       }
     }
     try Task.checkCancellation()
+    guard plan.twoPass else { return nil }
+    guard plan.layout.documents == sources.map(\.id),
+      plan.layout.counts == sources.map({ $0.document.pageCount })
+    else { throw SubmissionBlock.changed }
+    return try RenderedPair(
+      files: self, plan: plan, first: RecoveryStore.digest(front),
+      second: RecoveryStore.digest(back))
+  }
+}
+
+// Only the renderer pairs a frozen mapping with the two exact output byte streams.
+struct RenderedPair: Sendable {
+  let files: PrintFiles
+  let plan: DuplexPlanner
+  let first, second: Data
+  fileprivate init(files: PrintFiles, plan: DuplexPlanner, first: Data, second: Data) {
+    self.files = files
+    self.plan = plan
+    self.first = first
+    self.second = second
   }
 }
 
 // The last cancellation point is on the worker, immediately before invoking
 // the synchronous sender. Never hold this lock over I/O.
 final class BackDispatch: @unchecked Sendable {
+  let attempt: UUID?
+  let prior: [RecoveryStore.Attempt]
+  init(attempt: UUID? = nil, prior: [RecoveryStore.Attempt] = []) {
+    self.attempt = attempt
+    self.prior = prior
+  }
+
+  // Production-only last look after device inspection. A reused number or
+  // newly visible unacknowledged job must never authorize another send.
+  func checkPriorJobs(_ queue: String) throws {
+    guard !prior.isEmpty else { return }
+    var titles = [Int32: String]()
+    let states = JobState.scan(queue) { titles[$0] = $1 }
+    guard cupsLastError().rawValue < 0x400 else { throw SubmissionBlock.unavailable }
+    try validatePriorJobs(titles: titles, states: states)
+  }
+
+  func validatePriorJobs(titles: [Int32: String], states: [Int32: JobState]) throws {
+    for old in prior where old.result != .blocked {
+      let expected = "TankPrint-" + old.id.uuidString
+      let matches = titles.filter { $0.value == expected }.keys
+      if let number = old.number {
+        guard matches.count <= 1, matches.first.map({ $0 == number }) ?? true,
+          titles[number].map({ $0 == expected }) ?? true
+        else { throw SubmissionBlock.replaced }
+        if let state = states[number] {
+          guard state == old.state && state.terminal else { throw SubmissionBlock.changed }
+        } else if old.state != .unknown && old.state != .aborted && old.state != .canceled {
+          throw SubmissionBlock.changed
+        }
+      } else if !matches.isEmpty {
+        throw SubmissionBlock.changed
+      }
+    }
+  }
   private let lock = NSLock()
   private enum Phase { case waiting, canceled, sending }
   private var phase = Phase.waiting
@@ -114,9 +170,11 @@ struct PrintTransport {
   let list: () -> [Printer]
   let inspect: (Printer) -> (DeviceState, PrinterCapabilities)
   let spool: (String, URL, [String]) throws -> Int32
+  var spoolAttempt: ((String, URL, [String], UUID) throws -> Int32)?
   static let live = PrintTransport(
     list: PrinterService.list, inspect: PrinterService.inspect,
-    spool: { try Submission.spool($0, $1, $2, connection: nil) })
+    spool: { try Submission.spool($0, $1, $2, connection: nil) },
+    spoolAttempt: { try Submission.spool($0, $1, $2, connection: nil, attempt: $3) })
 }
 
 struct Submission: Codable, Equatable {
@@ -184,12 +242,19 @@ struct Submission: Codable, Equatable {
     let fresh = try checkedArguments(current)
     // Inspection can block on network I/O. Recheck identity and the cancel gate
     // after it, before the only call that can create a job.
+    if transport.spoolAttempt != nil { try gate?.checkPriorJobs(queue) }
     _ = try destination()
     guard gate?.begin() != false else { throw SubmissionBlock.canceled }
+    if let attempt = gate?.attempt, let spool = transport.spoolAttempt {
+      return try spool(queue, file, fresh, attempt)
+    }
     return try transport.spool(queue, file, fresh)
   }
 
-  static func spool(_ queue: String, _ file: URL, _ arguments: [String], connection: OpaquePointer?)
+  static func spool(
+    _ queue: String, _ file: URL, _ arguments: [String], connection: OpaquePointer?,
+    attempt: UUID? = nil
+  )
     throws -> Int32
   {
     var opts: UnsafeMutablePointer<cups_option_t>?
@@ -199,13 +264,15 @@ struct Submission: Codable, Equatable {
       let pair = arg.split(separator: "=", maxSplits: 1)
       count = cupsAddOption(String(pair[0]), String(pair[1]), count, &opts)
     }
-    let number = cupsPrintFile2(connection, queue, file.path, "TankPrint", count, opts)
+    let title = attempt.map { "TankPrint-" + $0.uuidString } ?? "TankPrint"
+    let number = cupsPrintFile2(connection, queue, file.path, title, count, opts)
     guard number > 0 else { throw Problem(String(cString: cupsLastErrorString())) }
     return number
   }
 }
 
-enum JobState: Int {
+enum JobState: Int, Codable {
+  case prepared = -1
   case unknown = 0
   case submitted = 1
   case pending = 3
@@ -214,6 +281,7 @@ enum JobState: Int {
   var allowsBack: Bool { self == .completed || self == .unknown }
   var label: String {
     switch self {
+    case .prepared: return tr("Prepared · Not sent")
     case .submitted: return tr("Submitted")
     case .pending: return tr("Queued")
     case .held: return tr("Held")
@@ -226,6 +294,9 @@ enum JobState: Int {
     }
   }
   static func read(_ queue: String) -> [Int32: JobState] {
+    scan(queue) { _, _ in }
+  }
+  static func scan(_ queue: String, report: (Int32, String) -> Void) -> [Int32: JobState] {
     var jobs: UnsafeMutablePointer<cups_job_t>?
     let count = cupsGetJobs2(nil, &jobs, queue, 1, CUPS_WHICHJOBS_ALL)
     guard count > 0, let jobs else { return [:] }
@@ -233,9 +304,10 @@ enum JobState: Int {
     var states = [Int32: JobState]()
     for i in 0..<Int(count) {
       let job = jobs[i]
-      guard let title = job.title, String(cString: title) == "TankPrint",
-        let dest = job.dest, String(cString: dest) == queue
-      else { continue }
+      guard let dest = job.dest, String(cString: dest) == queue else { continue }
+      let name = job.title.map { String(cString: $0) } ?? ""
+      report(job.id, name)
+      guard name == "TankPrint" || name.hasPrefix("TankPrint-") else { continue }
       states[job.id] = JobState(rawValue: Int(job.state.rawValue)) ?? .unknown
     }
     return states
@@ -243,7 +315,7 @@ enum JobState: Int {
 }
 
 struct TrackedJob: Identifiable {
-  enum Pass {
+  enum Pass: String, Codable {
     case single, first, second, automatic
     var label: String {
       switch self {
@@ -257,12 +329,18 @@ struct TrackedJob: Identifiable {
   let id = UUID()
   let date = Date()
   let queue: String
-  let number: Int32
+  var number: Int32
   let pass: Pass
+  var taskID: UUID?
+  var attemptID: UUID?
+  var deviceID: Data?
   var detail: String?
   var reportedSheets: Int?
   var retry: RetryData?
-  var canRetry: Bool { retry != nil && (state == .aborted || state == .canceled) }
+  var canRetry: Bool {
+    retry != nil && (state == .aborted || state == .canceled || state == .prepared)
+  }
+  var retryLabel: String { state == .prepared ? tr("Send first pass") : tr("Retry") }
   var state = JobState.submitted
   private(set) var misses = 0
   var polling: Bool { !state.terminal && misses < 10 }
@@ -271,9 +349,6 @@ struct TrackedJob: Identifiable {
     if let result, result != .unknown {
       state = result
       if result == .completed {
-        if pass == .first, let files = retry?.files {
-          try? FileManager.default.removeItem(at: files.front)
-        }
         retry = nil
       }
       misses = 0
@@ -287,129 +362,7 @@ struct TrackedJob: Identifiable {
   }
 }
 
-// Only the second-pass PDF survives a normal exit. Publish the manifest and PDF together
-// before contacting CUPS. A missing acknowledgement must never trigger a replay.
-struct RecoveryStore {
-  struct Record: Codable {
-    let request: Submission
-    let version: Int
-    let taskID: UUID
-    let pages: Int
-    let digest: Data
-    var front: Int32 = 0
-    var sendingBack = false
-    var backNumber: Int32?
-    var conflict = false
-    // Older records have no padding metadata. Do not guess from PDF pixels.
-    var blanks: Int?
-    var quantityMismatch: Bool?
-
-    func verify(_ file: URL) throws {
-      guard try RecoveryStore.digest(file) == digest, pages > 0,
-        let pdf = CGPDFDocument(file as CFURL), pdf.numberOfPages == pages
-      else { throw CocoaError(.fileReadCorruptFile) }
-      let size = request.options.size
-      for i in 1...pages {
-        guard let page = pdf.page(at: i) else { throw CocoaError(.fileReadCorruptFile) }
-        let box = page.getBoxRect(.mediaBox)
-        guard abs(box.width - size.width) < 0.1, abs(box.height - size.height) < 0.1,
-          box.origin == .zero, page.rotationAngle == 0
-        else { throw CocoaError(.fileReadCorruptFile) }
-      }
-    }
-  }
-  static let live = RecoveryStore(
-    folder: FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask)[0].appendingPathComponent("local.tankprint.desktop/Pending"))
-  let folder: URL
-  var space = PrintSpace()
-  private var manifest: URL { folder.appendingPathComponent("job.json") }
-  var exists: Bool { FileManager.default.fileExists(atPath: folder.path) }
-
-  // A queue name from an unverified legacy record can only block a conflicting
-  // print. Never use this hint to construct a submission.
-  var queueHint: String? {
-    struct Header: Decodable {
-      struct Request: Decodable { let queue: String }
-      let request: Request
-    }
-    return try? JSONDecoder().decode(Header.self, from: Data(contentsOf: manifest)).request.queue
-  }
-
-  static func digest(_ file: URL) throws -> Data {
-    let input = try FileHandle(forReadingFrom: file)
-    defer { try? input.close() }
-    var hash = SHA256()
-    while let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty {
-      hash.update(data: block)
-    }
-    return Data(hash.finalize())
-  }
-
-  func stage(_ files: PrintFiles, _ request: Submission, task: UUID = UUID(), blanks: Int? = nil)
-    throws -> Record
-  {
-    let fm = FileManager.default
-    let parent = folder.deletingLastPathComponent()
-    try space.require(
-      parent, PrintBudget.sum(PrintSpace.size(files.back), PrintBudget.manifest * 2))
-    let staging = parent.appendingPathComponent(UUID().uuidString)
-    try fm.createDirectory(
-      at: staging, withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700])
-    defer { try? fm.removeItem(at: staging) }
-    let saved = staging.appendingPathComponent("back.pdf")
-    try fm.copyItem(at: files.back, to: saved)
-    guard let first = CGPDFDocument(files.front as CFURL) else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
-    let record = Record(
-      request: request, version: DuplexPlanner.format, taskID: task,
-      pages: first.numberOfPages, digest: try Self.digest(files.back), blanks: blanks)
-    try record.verify(saved)
-    try RecoveryStore(folder: staging, space: space).save(record)
-    try space.require(staging, PrintBudget.manifest)
-    try fm.moveItem(at: staging, to: folder)
-    return record
-  }
-  func save(_ record: Record) throws {
-    let data = try JSONEncoder().encode(record)
-    // Always try to persist an acknowledgement or conflict even if free
-    // space has fallen below the preparation floor after spooling.
-    if record.sendingBack && !record.conflict {
-      try space.require(folder, PrintBudget.sum(data.count, PrintBudget.manifest))
-    }
-    try data.write(to: manifest, options: .atomic)
-  }
-  func read() throws -> Record {
-    let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
-    guard record.version == DuplexPlanner.format, record.pages > 0, record.digest.count == 32,
-      record.blanks.map({ (0..<record.pages).contains($0) }) ?? true,
-      [1, 2].contains(record.request.options.duplex),
-      record.backNumber.map({ $0 > 0 && !record.sendingBack }) ?? true,
-      record.request.options.valid, (1...99).contains(record.request.copies),
-      !record.request.queue.isEmpty, record.front >= 0
-    else { throw CocoaError(.fileReadCorruptFile) }
-    return record
-  }
-  func restore() throws -> (Record, PrintFiles) {
-    let record = try read()
-    let files = try PrintFiles()
-    let saved = folder.appendingPathComponent("back.pdf")
-    try space.require(files.folder, PrintSpace.size(saved))
-    try FileManager.default.copyItem(at: saved, to: files.back)
-    try space.require(files.folder)
-    try record.verify(files.back)
-    return (record, files)
-  }
-  func clear() throws {
-    if exists { try FileManager.default.removeItem(at: folder) }
-  }
-}
-
 struct RetryData {
-  var blanks: Int?
   let request: Submission
   let files: PrintFiles
 }
@@ -424,7 +377,10 @@ enum JobAction: Hashable {
     }
   }
   func run(_ job: TrackedJob) throws {
-    guard let state = JobState.read(job.queue)[job.number], state.actions.contains(self) else {
+    let check = QueueSnapshot.read([job])
+    guard check.conflicts.isEmpty, let state = check.states[job.queue]?[job.number],
+      state.actions.contains(self)
+    else {
       throw Problem(tr("Refresh the queue and check the job status."))
     }
     let target = "\(job.queue)-\(job.number)"
@@ -450,9 +406,31 @@ struct QueueSnapshot {
   var states = [String: [Int32: JobState]]()
   var details = [UUID: String]()
   var reportedSheets = [UUID: Int]()
+  var conflicts = Set<UUID>()
+  var recovered = [UUID: Int32]()
+  var unavailable = Set<UUID>()
+
+  mutating func match(_ job: TrackedJob, titles: [Int32: String]) {
+    guard let attempt = job.attemptID else { return }
+    let title = "TankPrint-" + attempt.uuidString
+    let found = titles.filter { $0.value == title }.keys
+    if found.count > 1
+      || (job.number > 0
+        && (titles[job.number].map { $0 != title } == true
+          || found.first.map { $0 != job.number } == true))
+    {
+      conflicts.insert(job.id)
+    } else if job.number == 0, let number = found.first {
+      recovered[job.id] = number
+    }
+  }
   static func read(_ jobs: [TrackedJob]) -> QueueSnapshot {
     var snapshot = QueueSnapshot()
-    for queue in Set(jobs.map { $0.queue }) { snapshot.states[queue] = JobState.read(queue) }
+    for queue in Set(jobs.map { $0.queue }) {
+      var titles = [Int32: String]()
+      snapshot.states[queue] = JobState.scan(queue) { titles[$0] = $1 }
+      for job in jobs where job.queue == queue { snapshot.match(job, titles: titles) }
+    }
     for job in jobs {
       guard let state = snapshot.states[job.queue]?[job.number],
         job.pass == .first || job.pass == .second

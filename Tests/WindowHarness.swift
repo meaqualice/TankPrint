@@ -16,7 +16,9 @@ import SwiftUI
       spool: { _, _, _ in fatalError("Unexpected submission") })
     let context = WorkspaceContext()
     func session(_ folder: String) -> Studio {
-      let store = RecoveryStore(folder: root.folder.appendingPathComponent(folder))
+      let store = RecoveryStore(
+        folder: root.folder.appendingPathComponent(folder),
+        owner: folder == "Quick" ? .quick : .main)
       return Studio(
         recovery: store, initialQueue: printer.id, context: context,
         readJobs: { _ in QueueSnapshot(states: [printer.id: [901: .completed]]) },
@@ -26,14 +28,16 @@ import SwiftUI
     do {
       let source = try TestCharts.make(calibration: true)
       let options = caps.adjusted(Options(color: 0, duplex: 1))
-      let plan = DuplexPlanner(counts: [4], options: options)
-      try Renderer.write([source], plan.first, options, to: root.front)
-      try Renderer.write([source], plan.second, options, to: root.back)
-      let store = RecoveryStore(folder: root.folder.appendingPathComponent("Quick"))
+      let plan = DuplexPlanner(counts: [4], options: options, documents: [source.id])
+      let store = RecoveryStore(folder: root.folder.appendingPathComponent("Quick"), owner: .quick)
+      let output = try root.render(plan, sources: [source], store: store)!
       var record = try store.stage(
-        root, Submission(queue: printer.id, options: options, copies: 1, profile: caps), blanks: 0)
-      record.front = 901
-      try store.save(record)
+        output, Submission(queue: printer.id, options: options, copies: 1, profile: caps))
+      let attempt = UUID()
+      try record.begin(.first, id: attempt)
+      try store.save(&record)
+      try record.finish(attempt, number: 901)
+      try store.save(&record)
       let pair = Workspace(main: session("Main"), quick: session("Quick"))
       pair.main.docs = [source]
       pair.main.o = Options(color: 0, duplex: 1)

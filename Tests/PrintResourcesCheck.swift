@@ -207,10 +207,10 @@ private final class Capacity: @unchecked Sendable {
     precondition(remaining.isEmpty)
   }
   capacity.allow(Int.max)
-  try scratch.render(plan, sources: [source], store: store)
+  let pair = try scratch.render(plan, sources: [source], store: store)!
   capacity.allow(1)
   do {
-    _ = try store.stage(scratch, s.submission)
+    _ = try store.stage(pair, s.submission)
     fatalError()
   } catch PrintSpaceError.low {}
   let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.folder.path)

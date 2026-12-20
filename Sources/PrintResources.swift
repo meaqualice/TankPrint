@@ -46,8 +46,8 @@ struct PrintBudget {
     first = try Self.sum(resources, records)
     second = plan.twoPass ? first : 0
     cache = sets > 1 ? try Self.sum(resources, Self.product(count, Self.pageRecord)) : 0
-    recovery = plan.twoPass ? try Self.sum(second, Self.manifest) : 0
-    resume = plan.twoPass ? max(first, second) : 0
+    recovery = plan.twoPass ? try Self.sum(first, second, Self.manifest) : 0
+    resume = plan.twoPass ? try Self.sum(first, second) : 0
     atomic = plan.twoPass ? Self.manifest : 0
     peak = try Self.sum(first, second, cache, recovery, resume, atomic)
   }

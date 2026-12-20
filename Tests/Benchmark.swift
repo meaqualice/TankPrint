@@ -12,7 +12,9 @@ import PDFKit
         folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
     studio.sample()
     let options = Options(color: 1, quality: args[1] == "600" ? 2 : 1, duplex: Int(args[2])!)
-    let plan = DuplexPlanner(counts: studio.counts, options: options, copies: Int(args[3])!)
+    let plan = DuplexPlanner(
+      counts: studio.counts, options: options, copies: Int(args[3])!,
+      documents: studio.docs.map(\.id))
     precondition(plan.first.count + plan.second.count == 32 * (options.manual ? plan.copies : 1))
     let sources = studio.docs
     let budget = try PrintBudget(plan)
@@ -41,7 +43,8 @@ import PDFKit
       func sample() throws {
         let fm = FileManager.default
         var bytes = 0
-        for folder in [files.folder, store.folder] where fm.fileExists(atPath: folder.path) {
+        for folder in [files.folder, store.directory(plan.task)]
+        where fm.fileExists(atPath: folder.path) {
           for url in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
           where url != store.folder && !url.hasDirectoryPath {
             bytes += try PrintSpace.size(url)
@@ -50,15 +53,15 @@ import PDFKit
         peak = max(peak, bytes)
       }
       stats.observeFiles = { try sample() }
-      try files.render(plan, sources: sources, store: store, statistics: stats)
+      let pair = try files.render(plan, sources: sources, store: store, statistics: stats)
       let bytes =
         try PrintSpace.size(files.front) + (plan.twoPass ? PrintSpace.size(files.back) : 0)
       if plan.twoPass {
         let record = try store.stage(
-          files,
+          pair!,
           Submission(
             queue: "Benchmark", options: options,
-            copies: plan.copies), task: plan.task)
+            copies: plan.copies))
         precondition(record.pages == plan.sheets)
         try sample()
       }

@@ -71,6 +71,15 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             reply += field(0x23, 'printer-state', struct.pack('>I', 3))
             reply += field(0x22, 'printer-is-accepting-jobs', b'\1')
             reply += field(0x21, 'printer-type', struct.pack('>I', 0))
+        elif operation == 10:  # Get-Jobs on the isolated scheduler
+            for number, (job, _) in self.server.jobs.items():
+                reply += b'\2' + field(0x21, 'job-id', struct.pack('>I', number))
+                reply += field(0x42, 'job-name', job['job-name'])
+                reply += field(0x23, 'job-state', struct.pack('>I', 9))
+                reply += field(0x45, 'job-printer-uri',
+                               f'ipp://127.0.0.1:{self.server.server_port}/printers/TankPrintLoopback'.encode())
+        elif operation == 9:  # Get-Job-Attributes
+            reply += b'\2' + field(0x21, 'job-media-sheets-completed', struct.pack('>I', 4))
         elif operation == 5:  # Create-Job
             number = 101 + len(self.server.jobs)
             self.server.jobs[number] = [attrs, None]
@@ -116,8 +125,11 @@ def main():
             for key, value in expected.items():
                 assert attrs.get(key) == value, (number, key, attrs)
             assert document.startswith(b'%PDF') and b'%%EOF' in document[-2048:]
+        assert server.jobs[101][0]["job-name"] == b"TankPrint"
+        manual = {server.jobs[n][0]["job-name"] for n in (102, 103)}
+        assert len(manual) == 2 and all(name.startswith(b"TankPrint-") for name in manual)
         assert server.jobs[102][1] != server.jobs[103][1]
-    print('PASS loopback IPP: libcups automatic duplex and two manual passes, PDF payloads and job attributes')
+    print('PASS loopback IPP: libcups automatic duplex and two manual passes, PDF payloads, attempt titles, Get-Jobs and job attributes')
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ import SwiftUI
     let quick = Studio(
       recovery: RecoveryStore(
         folder: recovery.folder.deletingLastPathComponent()
-          .appendingPathComponent("PendingQuick")), context: context)
+          .appendingPathComponent("PendingQuick"), owner: .quick), context: context)
     self.init(main: main, quick: quick)
   }
   init(main: Studio, quick: Studio) {

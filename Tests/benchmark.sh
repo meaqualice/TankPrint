@@ -5,7 +5,7 @@ mkdir -p build/modules
 cp -R Resources/*.lproj build/
 xcrun swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
   -module-cache-path "$PWD/build/modules" -import-objc-header Sources/Printing.h \
-  Sources/{Localization,Core,DuplexPlanner,PrintResources,Word,Printers,Capabilities,Jobs,Studio,WorkspaceContext,DocumentSession,QueueService,PrintJobManager,BackgroundRead,Updates,Workspace,PrintingTools}.swift Tests/Benchmark.swift -lcups -o build/benchmark
+  Sources/{Localization,Core,DuplexPlanner,PrintResources,Word,Printers,Capabilities,Jobs,Studio,WorkspaceContext,DocumentSession,QueueService,PrintJobManager,DuplexRecovery,BackgroundRead,Updates,Workspace,PrintingTools}.swift Tests/Benchmark.swift -lcups -o build/benchmark
 result=$(mktemp "$PWD/build/print-metrics.XXXXXX")
 trap 'rm -f "$result"' EXIT
 echo "dpi duplex copies sheets peakRSS_bytes pdf_bytes seconds peak_temp_bytes estimated_bytes source_faces written_faces main_gap_ms cancel_ms"

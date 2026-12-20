@@ -90,7 +90,7 @@ struct StudioView: View {
         }.padding(14)
       } else if s.damagedRecovery {
         HStack {
-          Text(tr("Cannot read the saved second pass. Check the queue before discarding."))
+          Text(s.jobs.recoveryWarning)
           Button(tr("Discard")) { form.stopping = true }
         }.padding(14)
       } else {
@@ -133,7 +133,11 @@ struct StudioView: View {
             }
             Spacer()
             controls(front)
-            ReloadButton(s: s)
+            if front.canRetry && s.back?.paused != true {
+              Button(tr("Abandon job")) { form.stopping = true }
+            } else {
+              ReloadButton(s: s)
+            }
           } else {
             Text(s.note).foregroundStyle(.secondary).lineLimit(2)
             Spacer()
@@ -273,7 +277,7 @@ struct StudioView: View {
         set: { if !$0 { form.retry = nil } }), presenting: form.retry
     ) { job in
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Retry")) { s.retry(job.id) }
+      Button(job.retryLabel) { s.retry(job.id) }
     } message: { job in
       Text(
         job.queue + " · " + job.status + "\n"
@@ -628,9 +632,9 @@ struct StudioView: View {
       ForEach(job.state.actions, id: \.self) { action in
         Button(action.label) { s.control(action, job.id) }
       }
-      if job.canRetry && !s.backConflict && (s.back == nil || job.id == s.backJobID) {
-        Button(tr("Retry")) { form.retry = job }
-        if job.id != s.backJobID {
+      if s.jobs.canRetry(job) {
+        Button(job.retryLabel) { form.retry = job }
+        if job.taskID == nil {
           Button(tr("Discard")) { s.forgetRetry(job.id) }
         }
       }
@@ -875,7 +879,7 @@ private struct JobSection: View {
             queueReport.cancel()
             return
           }
-          let queue = owner.queue
+          let queue = owner.back?.request.queue ?? owner.queue
           refreshTask = Task {
             defer { refreshTask = nil }
             await owner.refreshJobs(manual: true)
@@ -904,8 +908,11 @@ private struct JobSection: View {
       if !owner.error.isEmpty {
         Text(owner.error).foregroundStyle(.red).textSelection(.enabled)
       }
+      if owner.damagedRecovery || owner.back != nil {
+        RecoveryActions(owner: owner).id(owner.back?.taskID)
+      }
       if let pending = owner.back, let front = owner.frontJob, owner.backJobID == nil,
-        !owner.backConflict
+        !owner.backConflict, !front.canRetry || pending.paused, !owner.damagedRecovery
       {
         HStack {
           PassSummary(pending: pending, job: front)
@@ -946,9 +953,13 @@ private struct JobRow: View {
       HStack {
         ForEach(job.state.actions, id: \.self) { action in
           Button(action.label) { owner.control(action, job.id) }
+            .disabled(
+              job.taskID != nil
+                && (job.taskID != owner.back?.taskID || owner.damagedRecovery || owner.backConflict)
+            )
         }
-        if job.canRetry && !owner.backConflict && (owner.back == nil || owner.backJobID == job.id) {
-          Button(tr("Retry")) { retry = true }
+        if owner.jobs.canRetry(job) {
+          Button(job.retryLabel) { retry = true }
         }
         if owner.canReleaseLocal(job.id) {
           Button(tr("Remove Local Copy")) { remove = true }
@@ -957,7 +968,7 @@ private struct JobRow: View {
     }
     .alert(tr("Retry this pass?"), isPresented: $retry) {
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Retry")) {
+      Button(job.retryLabel) {
         if job.pass == .first { openWindow(id: owner.independent ? "quick" : "studio") }
         owner.retry(job.id)
       }

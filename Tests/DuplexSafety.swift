@@ -54,7 +54,8 @@ private final class PaperlessQueue {
     s.printJob(verified: true)
     update(s, state, front)
     try await idle(s)
-    precondition(fake.files.count == before && s.back == nil && !s.recovery.exists)
+    precondition(fake.files.count == before && s.back != nil && s.recovery.exists)
+    s.discardBack()
   }
   let late = session("late")
   late.printJob()
@@ -265,8 +266,8 @@ private final class PaperlessQueue {
 
   let savedPlan = try quick.recovery.read()
   precondition(savedPlan.taskID == accepted.plan.task && savedPlan.version == accepted.plan.version)
-  let saved = quick.recovery.folder.appendingPathComponent("back.pdf")
-  let manifest = quick.recovery.folder.appendingPathComponent("job.json")
+  let saved = quick.recovery.directory(savedPlan.taskID).appendingPathComponent("second-pass.pdf")
+  let manifest = quick.recovery.manifest(savedPlan.taskID)
   let valid = try Data(contentsOf: saved)
   let contents = try Data(contentsOf: manifest)
   for data in [

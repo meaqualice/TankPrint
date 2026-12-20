@@ -395,3 +395,8 @@
 "View actual print order" = "查看实际打印顺序";
 "Wait for all sheets. Check the stack, including padding." = "请等待全部出纸，核对总张数和完整补白面数。";
 "Waiting for reload" = "等待重新装纸";
+"Prepared · Not sent" = "已准备，尚未发送";
+"Send first pass" = "发送第一趟";
+"Legacy job. Check the paper and system queue. Only local removal is available." = "旧版任务无法续打。请核对纸叠和系统队列，只能手动移除本地记录。";
+"Cannot verify the saved job. Check the paper and system queue before discarding." = "无法校验保存的任务。放弃前请核对纸叠和系统队列。";
+"The saved queue or job identity conflicts with current status. Check both passes and the paper." = "原队列或作业身份与当前状态冲突。请核对两趟作业和实际出纸。";

@@ -15,20 +15,21 @@ import PDFKit
     resolutions: ["600dpi"], quality: [2], colors: ["color"],
     sides: ["one-sided", "two-sided-short-edge"], scaling: ["none"], canDisableBlankSkipping: true,
     maxCopies: 4, fromQueue: true)
+  func spool(_ queue: String, _ file: URL, _ args: [String], _ attempt: UUID?) throws -> Int32 {
+    guard queue == printer.id,
+      let http = httpConnect2(
+        "127.0.0.1", port, nil, AF_INET, HTTP_ENCRYPTION_NEVER, 1, 3000, nil)
+    else { throw Problem("Loopback connection failed") }
+    defer { httpClose(http) }
+    httpSetTimeout(http, 5, nil, nil)
+    guard let pdf = CGPDFDocument(file as CFURL) else { throw Problem("Malformed print PDF") }
+    let digest = try RecoveryStore.digest(file).base64EncodedString()
+    print("payload", pdf.numberOfPages, digest)
+    return try Submission.spool(queue, file, args, connection: http, attempt: attempt)
+  }
   let transport = PrintTransport(
     list: { [printer] }, inspect: { _ in (.ready, profile) },
-    spool: { queue, file, args in
-      guard queue == printer.id,
-        let http = httpConnect2(
-          "127.0.0.1", port, nil, AF_INET, HTTP_ENCRYPTION_NEVER, 1, 3000, nil)
-      else { throw Problem("Loopback connection failed") }
-      defer { httpClose(http) }
-      httpSetTimeout(http, 5, nil, nil)
-      guard let pdf = CGPDFDocument(file as CFURL) else { throw Problem("Malformed print PDF") }
-      let digest = try RecoveryStore.digest(file).base64EncodedString()
-      print("payload", pdf.numberOfPages, digest)
-      return try Submission.spool(queue, file, args, connection: http)
-    })
+    spool: { try spool($0, $1, $2, nil) }, spoolAttempt: { try spool($0, $1, $2, $3) })
   let root = try PrintFiles()
   defer { withExtendedLifetime(root) {} }
   let studio = Studio(
@@ -56,7 +57,13 @@ import PDFKit
   try await submit(4, 101)
   try await submit(1, 102)
   guard let front = studio.frontJob else { throw Problem("Missing manual fronts") }
-  studio.applyJobStates([printer.id: [102: .completed]], to: [front.id])
+  let response = QueueSnapshot.read([front])
+  guard response.conflicts.isEmpty, response.states[printer.id]?[102] == .completed,
+    response.reportedSheets[front.id] == 4
+  else {
+    throw Problem("Did not match loopback attempt")
+  }
+  studio.applyJobStates(response.states, to: [front.id])
   studio.printJob(verified: true)
   try await idle(studio)
   guard studio.backJob?.number == 103 else {

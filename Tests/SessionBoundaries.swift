@@ -195,11 +195,15 @@ import PDFKit
   precondition(main.frontJob?.state == .pending)
   main.control(.cancel, front.id)
   try await idle(main)
-  precondition(canceled == front.number && main.back == nil && !main.recovery.exists)
+  precondition(canceled == front.number && main.back != nil && main.recovery.exists)
+  quick.printJob()
+  precondition(!quick.busy && quick.history.isEmpty)
+  main.discardBack()
+  quick.error = ""
   quick.printJob()
   try await idle(quick)
   precondition(sent == ["Office/front.pdf", "OFFICE/front.pdf"])
   precondition(main.history.count == 1 && main.history.first?.state == .canceled)
   precondition(quick.history.count == 1 && quick.history.first?.number == 2)
-  print("PASS P2-1 队列按名称忽略大小写互斥，取消准备或正面后释放，历史和控制独立")
+  print("PASS P2-1 队列按名称忽略大小写互斥，取消准备或明确放弃后释放，历史和控制独立")
 }

@@ -131,7 +131,7 @@ private final class FakeQueue {
   try await idle(canceled)
   canceled.control(.cancel, canceled.frontJob!.id)
   try await idle(canceled)
-  precondition(canceled.back == nil && !store.exists && canceled.history[0].canRetry)
+  precondition(canceled.back != nil && store.exists && canceled.history[0].canRetry)
   canceled.retry(canceled.history[0].id)
   try await idle(canceled)
   precondition(fake.sent.suffix(2) == ["front.pdf", "front.pdf"] && store.exists)

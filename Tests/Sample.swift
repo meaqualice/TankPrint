@@ -81,7 +81,8 @@ import PDFKit
     studio.applyJobStates(["A": [42: .pending], "B": [42: .completed]], to: ids)
     precondition(studio.frontJob?.state == .pending && studio.history[1].state == .completed)
     studio.applyJobStates(["A": [42: .canceled]], to: ids)
-    precondition(studio.back == nil && !studio.error.isEmpty)
+    precondition(studio.back != nil && !studio.error.isEmpty && studio.recovery.exists)
+    studio.discardBack()
     studio.error = ""
     studio.sample()
     precondition(studio.counts == [32])
@@ -157,6 +158,7 @@ import PDFKit
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")
     try await checkWorkflow()
     try await checkDuplexSafety()
+    try await checkDuplexRecovery()
     try await checkReliability()
     try await checkResponsiveness()
     try await checkSessionBoundaries()

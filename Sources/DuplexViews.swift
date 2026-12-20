@@ -250,7 +250,7 @@ private struct ReloadGuide: View {
           Button(tr("Refresh Queue")) {
             verified = false
             Task { await s.refreshJobs(manual: true) }
-          }.disabled(s.jobs.checkingJobs || job.number == 0)
+          }.disabled(s.jobs.checkingJobs)
           if s.jobs.checkingJobs { ProgressView().controlSize(.small) }
           if !pending.paused {
             Button(tr("Sheet count mismatch")) {
@@ -290,6 +290,35 @@ private struct ReloadGuide: View {
         if s.back?.taskID == task { s.discardBack() }
       }
       Button(tr("Go Back"), role: .cancel) {}
+    }
+  }
+}
+
+struct RecoveryActions: View {
+  @ObservedObject var owner: Studio
+  @State private var removing = false
+  var body: some View {
+    HStack {
+      if owner.damagedRecovery {
+        Text(owner.jobs.recoveryWarning).foregroundStyle(.orange)
+      } else if owner.backConflict {
+        Text(
+          tr(
+            "The saved queue or job identity conflicts with current status. Check both passes and the paper."
+          )
+        )
+        .foregroundStyle(.orange)
+      } else if let job = owner.backJob ?? owner.frontJob {
+        Text(job.queue + " · " + job.status)
+      }
+      Spacer()
+      Button(tr("Remove Local Copy"), role: .destructive) { removing = true }
+        .buttonStyle(.borderless).disabled(owner.busy)
+    }
+    .alert(tr("Discard local recovery? This does not cancel queued jobs."), isPresented: $removing)
+    {
+      Button(tr("Cancel"), role: .cancel) {}
+      Button(tr("Remove Local Copy"), role: .destructive) { owner.discardBack() }
     }
   }
 }

@@ -395,3 +395,8 @@
 "View actual print order" = "View actual print order";
 "Wait for all sheets. Check the stack, including padding." = "Wait for all sheets. Check the stack, including padding.";
 "Waiting for reload" = "Waiting for reload";
+"Prepared · Not sent" = "Prepared · Not sent";
+"Send first pass" = "Send first pass";
+"Legacy job. Check the paper and system queue. Only local removal is available." = "Legacy job. Check the paper and system queue. Only local removal is available.";
+"Cannot verify the saved job. Check the paper and system queue before discarding." = "Cannot verify the saved job. Check the paper and system queue before discarding.";
+"The saved queue or job identity conflicts with current status. Check both passes and the paper." = "The saved queue or job identity conflicts with current status. Check both passes and the paper.";

@@ -262,7 +262,7 @@ enum BlankPolicy: String, Codable {
   }
 }
 
-struct Face {
+struct Face: Codable, Equatable {
   let doc: Int
   let cells: [Int?]
   var isPadding: Bool { cells.allSatisfy { $0 == nil } }

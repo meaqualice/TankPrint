@@ -64,11 +64,11 @@ actor PreviewCache {
 
 struct FeedProfile: Codable, Equatable {
   var outputFaceUp = true
-  var firstOnTop = true
-  var blankFaceUp = false
+  var firstOnTop = false
+  var blankFaceUp = true
   var topFirst = true
-  var reverse = true
-  var rotate = false
+  var reverseFirst = false
+  var rotateSecond = false
   var output: String {
     tr(
       "%@ · %@",
@@ -90,7 +90,6 @@ struct ReviewInputs: Equatable {
   let mode: PageMode
   let range: String
   let current: Int?
-  let reverse: Bool
   let printer: Printer?
   let revision: Int
   let state: DeviceState
@@ -101,8 +100,8 @@ struct ReviewInputs: Equatable {
 
   func changes(from old: ReviewInputs) -> [String] {
     var changes = [String]()
-    if job.feedProfile != old.job.feedProfile || reverse != old.reverse {
-      changes.append(tr("Duplex calibration changed. Check the back order and rotation."))
+    if job.feedProfile != old.job.feedProfile {
+      changes.append(tr("Duplex settings changed. Check both passes."))
     }
     if job.queue != old.job.queue || printer != old.printer || state != old.state
       || job.profile != old.job.profile || revision != old.revision || checking != old.checking
@@ -119,10 +118,22 @@ struct ReviewInputs: Equatable {
   }
 }
 
+extension DuplexPlanner {
+  // Validate the exact same inputs before preflight and before rendering.
+  func matches(_ job: Submission, _ sources: [Source]) -> Bool {
+    version == Self.format && options == job.options
+      && copies == job.copies && (1...99).contains(copies)
+      && reverseFirst == (job.feedProfile?.reverseFirst ?? false)
+      && rotateSecond == (job.feedProfile?.rotateSecond ?? false)
+      && layout.documents == sources.map(\.id)
+      && layout.counts == sources.map { $0.document.pageCount }
+  }
+}
+
 struct ReviewSnapshot {
   let inputs: ReviewInputs
   let docs: [Source]
-  let plan: Plan
+  let plan: DuplexPlanner
 
   func check() -> Preflight {
     Preflight(
@@ -137,9 +148,13 @@ struct Preflight {
   var warnings = [String]()
   var files = [String]()
   init(
-    plan: Plan, docs: [Source], job: Submission, printer: Printer?, state: DeviceState,
+    plan: DuplexPlanner, docs: [Source], job: Submission, printer: Printer?, state: DeviceState,
     adjustment: String, rangeError: String?
   ) {
+    guard plan.matches(job, docs) else {
+      errors.append(tr("The print plan changed. Review it again before printing."))
+      return
+    }
     let options = job.options
     if !options.fitsGrid { errors.append(tr("Reduce spacing or margins to fit this paper.")) }
     if let rangeError {
@@ -168,7 +183,7 @@ struct Preflight {
           tr("Printer capabilities are unknown. Check basic settings before continuing."))
       }
       let match = c.adjusted(options)
-      if !c.duplexChoices.contains(options.duplex) || !(1...c.maxCopies).contains(job.copies)
+      if !c.duplexChoices.contains(options.duplex) || !(1...c.maxCopies).contains(job.deviceCopies)
         || match.selectedPaper.id != options.selectedPaper.id
         || (options.mediaType != nil && match.mediaType != options.mediaType)
         || match.feed != options.feed || match.dpi != options.dpi
@@ -179,13 +194,13 @@ struct Preflight {
         errors.append(tr("The printer does not list this paper, tray and media combination."))
       }
     }
-    if !plan.backs.isEmpty && job.feedProfile == nil {
+    if plan.twoPass && job.feedProfile == nil {
       warnings.append(tr("Manual duplex is not calibrated for this queue."))
     }
     if options.selectedPaper.margins == nil {
       warnings.append(tr("Printable margins are unknown. Check the page edges."))
     }
-    let selected = Dictionary(grouping: plan.previewFaces, by: { $0.doc })
+    let selected = Dictionary(grouping: plan.faces, by: { $0.doc })
     if selected.keys.contains(where: { docs[$0].word != nil }) {
       warnings.append(tr("Check DOCX comments, revisions and page breaks in the preview."))
     }

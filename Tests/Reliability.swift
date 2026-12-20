@@ -56,10 +56,18 @@ private final class Destination {
     let job = request(duplex)
     let changes: [(inout PrinterCapabilities) -> Void] = [
       { $0.colors = ["monochrome"] }, { $0.resolutions = ["600dpi"] }, { $0.quality = [0] },
-      { $0.maxCopies = 1 }, { $0.media = ["plain"] }, { $0.sources = ["tray-2"] },
+      { $0.media = ["plain"] }, { $0.sources = ["tray-2"] },
       { $0.papers = [Paper.legacy[2]] },
       { $0.mediaRules = [.init(width: 21000, height: 29700, type: "glossy", source: "tray-2")] },
     ]
+    lab.caps = reviewed
+    lab.caps.maxCopies = 1
+    if job.options.manual {
+      let args = try job.checkedArguments(lab.caps)
+      precondition(args.contains("copies=1"))
+    } else {
+      try reject(job, .unsupported)
+    }
     for change in changes {
       lab.caps = reviewed
       change(&lab.caps)

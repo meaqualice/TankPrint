@@ -17,12 +17,12 @@ import PDFKit
     for landscape in [false, true] {
       for n in Options.per {
         let o = Options(color: 0, duplex: 2, up: n, landscape: landscape)
-        let p = Plan(counts: [33], options: o)
+        let p = DuplexPlanner(counts: [33], options: o)
         precondition(p.faces.flatMap { $0.pages } == Array(0..<33))
-        precondition(p.fronts.count == (33 + 2 * n - 1) / (2 * n))
+        precondition(p.first.count == (33 + 2 * n - 1) / (2 * n))
         precondition(
-          p.backs.count == p.fronts.count && p.backs[0].pages.isEmpty == (p.faces.count % 2 == 1))
-        precondition(p.backs.allSatisfy { $0.rotate })
+          p.second.count == p.first.count && p.first[0].isPadding == (p.faces.count % 2 == 1))
+        precondition(p.second.allSatisfy { $0.rotate })
         let pdf = try Renderer.pdf([src], p.faces, o)
         let cg = CGPDFDocument(CGDataProvider(data: pdf as CFData)!)!
         precondition(cg.numberOfPages == p.faces.count)
@@ -46,23 +46,27 @@ import PDFKit
       }
     }
     let o = Options(color: 2, duplex: 1, up: 8)
-    let p = Plan(counts: [17, 1], options: o, copies: 2)
-    precondition(p.sheets == 6 && p.fronts.count == 3 && p.backs.count == 3)
-    let one = Plan(counts: [33], options: o, current: (0, 20))
-    precondition(one.backs.isEmpty && one.fronts[0].pages == [20])
+    let p = DuplexPlanner(counts: [17, 1], options: o, copies: 2)
+    precondition(p.sheets == 6 && p.first.count == 6 && p.second.count == 6)
+    let one = DuplexPlanner(counts: [33], options: o, current: (0, 20))
+    precondition(one.second.isEmpty && one.first[0].pages == [20])
     for c in 0...5 {
       var mode = o
       mode.color = c
-      let rendered = try Renderer.pdf([src], one.fronts, mode, preview: true)
+      let rendered = try Renderer.pdf([src], Array(one.first), mode, preview: true)
       precondition(PDFDocument(data: rendered)?.pageCount == 1)
     }
     precondition(!Options(up: 3).valid)
-    let big = Plan(counts: [32], options: Options(quality: 2), copies: 99)
-    precondition(big.fronts.count == 32 && big.backs.isEmpty && big.sheets == 3168)
+    let big = DuplexPlanner(counts: [32], options: Options(color: 0, quality: 2), copies: 99)
+    precondition(big.first.count == 32 && big.second.isEmpty && big.sheets == 3168)
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(
       UUID().uuidString + ".pdf")
     defer { try? FileManager.default.removeItem(at: file) }
-    try Renderer.write([src], big.fronts, Options(color: 0), to: file)
+    do {
+      try Renderer.write([src], big.first, Options(color: 0), to: file)
+      fatalError("Rendered a stream with different settings")
+    } catch is Problem { precondition(!FileManager.default.fileExists(atPath: file.path)) }
+    try Renderer.write([src], big.first, big.options, to: file)
     precondition(CGPDFDocument(file as CFURL)?.numberOfPages == 32)
     print("PASS 99 copies, 32 rendered pages, 3168 sheets")
     try checkCorners()

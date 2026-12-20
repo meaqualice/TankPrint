@@ -38,7 +38,7 @@ import PDFKit
         request.queue == id && request.arguments.contains("copies=99")
           && request.arguments.contains("Collate=True"))
     }
-    var job = TrackedJob(queue: "A", number: 42, pass: .fronts)
+    var job = TrackedJob(queue: "A", number: 42, pass: .first)
     for state in [JobState.pending, .held, .processing, .stopped] {
       job.update(state)
       precondition(job.polling && !job.state.allowsBack)
@@ -72,7 +72,7 @@ import PDFKit
     for (queue, duplex) in [("B", 0), ("A", 1)] {
       let options = Options(color: 0, duplex: duplex)
       studio.jobs.prepare(
-        Plan(counts: [4], options: options),
+        DuplexPlanner(counts: [4], options: options, copies: 2, documents: [chart.id]),
         Submission(queue: queue, options: options, copies: 2), [chart])
       try await idle(studio)
     }
@@ -97,7 +97,7 @@ import PDFKit
     studio.index = 11
     studio.copies = 3
     studio.o = Options(paper: 2, quality: 2, up: 4)
-    precondition(studio.plan.fronts.map { $0.pages } == [[11]] && studio.plan.sheets == 3)
+    precondition(studio.plan.first.map { $0.pages } == [[11]] && studio.plan.sheets == 3)
     let original = studio.docs[0].id
     let url = URL(fileURLWithPath: "build/Sample-8.pdf")
     studio.load([url], external: true)
@@ -134,12 +134,12 @@ import PDFKit
     studio.o = Options(color: 0, duplex: 1, up: 4)
     for invalid in ["", "0", "9-3", "33", "1,,2", "3-", "1-4, x", "1-4,"] {
       studio.rangeText = invalid
-      precondition(!studio.canPrint && studio.plan.fronts.isEmpty && studio.faces.isEmpty)
+      precondition(!studio.canPrint && studio.plan.first.isEmpty && studio.faces.isEmpty)
     }
     studio.rangeText = " 2-5，8, 11–13, 3 "
     precondition(studio.canPrint && studio.chosen?.count == 8)
-    precondition(studio.plan.fronts.map { $0.pages } == [[1, 2, 3, 4]])
-    precondition(studio.plan.backs.map { $0.pages } == [[7, 10, 11, 12]])
+    precondition(studio.plan.second.map { $0.pages } == [[1, 2, 3, 4]])
+    precondition(studio.plan.first.map { $0.pages } == [[7, 10, 11, 12]])
     studio.index = 1
     precondition(studio.isBack && PageRanges.label(studio.focus!.pages) == "8、11–13")
     let data = try Renderer.pdf(studio.docs, studio.faces, studio.o)
@@ -147,11 +147,11 @@ import PDFKit
     studio.docs.append(studio.docs[0])
     studio.rangeText = "31-34"
     precondition(studio.index == 0 && studio.faces.map { $0.pages } == [[30, 31], [0, 1]])
-    precondition(studio.plan.fronts.count == 2 && studio.plan.backs.isEmpty)
+    precondition(studio.plan.first.count == 2 && studio.plan.second.isEmpty)
     studio.rangeText = "35-36"
     precondition(studio.focus?.doc == 1 && studio.focus?.pages == [2, 3])
     studio.pageMode = .single
-    precondition(studio.plan.fronts.count == 1)
+    precondition(studio.plan.first.count == 1)
     studio.pageMode = .all
     precondition(studio.faces.count == 16)
     print("PASS 页码范围、越界拦截、跨文件、双面拼版及 PDF 输出")

@@ -91,7 +91,7 @@ struct StudioView: View {
         }.padding(14)
       } else if s.damagedRecovery {
         HStack {
-          Text(tr("Cannot read saved backs. Check the queue before discarding."))
+          Text(tr("Cannot read the saved second pass. Check the queue before discarding."))
           Button(tr("Discard")) { form.stopping = true }
         }.padding(14)
       } else {
@@ -106,7 +106,7 @@ struct StudioView: View {
               if s.backConflict {
                 Text(
                   tr(
-                    "Front status changed after back submission began. Check both jobs and the output."
+                    "First pass status changed after the second pass began. Check both jobs and the output."
                   )
                 )
                 .foregroundStyle(.orange)
@@ -122,8 +122,12 @@ struct StudioView: View {
               Text(front.queue + " · " + front.status).font(.headline)
               jobFeedback(front)
               if s.uncertainBack {
-                Text(tr("Back submission uncertain. Check the queue and output before resending."))
-                  .foregroundStyle(.orange)
+                Text(
+                  tr(
+                    "Second pass submission uncertain. Check the queue and output before resending."
+                  )
+                )
+                .foregroundStyle(.orange)
               }
               if let guide = s.back?.request.feedProfile { FeedGuide(profile: guide) }
               if s.back?.request.calibrationTrial == true {
@@ -132,15 +136,17 @@ struct StudioView: View {
                 ).font(.caption)
               }
               Label(
-                tr(
-                  "Wait for all fronts to print. Reload the stack in the calibrated direction, then print the backs."
-                ), systemImage: "rectangle.portrait.rotate"
+                s.back?.request.feedProfile != nil
+                  ? tr("Wait for the first pass to finish and reload the whole stack as shown.")
+                  : tr(
+                    "Wait for the first pass to finish. Turn the stack over together and reload it with the blank side up and the top edge first."
+                  ), systemImage: "rectangle.portrait.rotate"
               ).font(.caption)
             }
             Spacer()
             controls(front)
-            Button(tr("Skip Backs")) { form.stopping = true }
-            Button(tr("Print Backs")) {
+            Button(tr("Skip Second Pass")) { form.stopping = true }
+            Button(tr("Print Second Pass")) {
               form.verifyFronts = front.id
             }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
           } else {
@@ -289,19 +295,19 @@ struct StudioView: View {
           + tr("Check the output first. This reprints the entire pass."))
     }
     .alert(
-      tr("Did all front sides print?"),
+      tr("Did the entire first pass print?"),
       isPresented: Binding(
         get: { form.verifyFronts != nil }, set: { if !$0 { form.verifyFronts = nil } }),
       presenting: form.verifyFronts
     ) { id in
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Print Backs")) {
+      Button(tr("Print Second Pass")) {
         if s.frontJob?.id == id { s.printJob(verified: true) }
       }
     } message: { _ in
       Text(
         tr(
-          "Queue: %@ · Copies: %@. Check every front, reload the stack and confirm no backs have been sent.",
+          "Queue %@ · Copies %@. Check the stack and confirm the second pass has not been sent.",
           s.back?.request.queue ?? "", s.back?.request.copies ?? 0))
     }
     .alert(
@@ -532,7 +538,7 @@ struct StudioView: View {
           if s.selection == "" { Text(tr("Custom")).tag("") }
           ForEach(s.visiblePresets) { p in Label(p.displayName, systemImage: p.symbol).tag(p.name) }
         }
-        Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...s.capabilities.maxCopies)
+        Stepper(tr("Copies    %@", s.copies), value: $s.copies, in: 1...s.copyLimit)
         Picker(tr("Pages"), selection: $s.pageMode) {
           Text(tr("All files")).tag(PageMode.all)
           if !s.o.booklet { Text(tr("Single page")).tag(PageMode.single) }
@@ -759,10 +765,13 @@ struct StudioView: View {
           Text(s.printerTitle)
           if let profile = s.calibration {
             FeedGuide(profile: profile)
-            Text(profile.reverse ? tr("Reverse the second pass") : tr("Normal order"))
             Text(
-              profile.rotate
-                ? tr("Rotate backs 180° for long-edge binding") : tr("No extra rotation"))
+              profile.reverseFirst
+                ? tr("Reverse the first pass") : tr("Use default first pass order"))
+            Text(
+              profile.rotateSecond
+                ? tr("Rotate the second pass by 180° for long-edge binding")
+                : tr("No extra rotation"))
           }
           Button(tr("Two-sheet calibration")) { s.showCalibration = true }
             .disabled(s.printer == nil || s.readingCapabilities)
@@ -983,7 +992,7 @@ private struct JobRow: View {
     .alert(tr("Retry this pass?"), isPresented: $retry) {
       Button(tr("Cancel"), role: .cancel) {}
       Button(tr("Retry")) {
-        if job.pass == .fronts { openWindow(id: owner.independent ? "quick" : "studio") }
+        if job.pass == .first { openWindow(id: owner.independent ? "quick" : "studio") }
         owner.retry(job.id)
       }
     } message: {

@@ -116,7 +116,13 @@ import UniformTypeIdentifiers
   }
   var o: Options {
     get { document.o }
-    set { document.o = newValue }
+    set {
+      document.o = newValue
+      if copies > copyLimit {
+        copies = copyLimit
+        adjustment = tr("Some settings were adjusted for this printer. Review before printing.")
+      }
+    }
   }
   var index: Int {
     get { document.index }
@@ -167,11 +173,10 @@ import UniformTypeIdentifiers
     set { document.importReview = newValue }
   }
   var calibration: FeedProfile? { document.calibration }
-  var reverse: Bool { document.reverse }
   var counts: [Int] { document.counts }
   var faces: [Face] { document.faces }
   var focus: Face? { document.focus }
-  var plan: Plan { document.plan }
+  var plan: DuplexPlanner { document.plan }
   var only: Bool { document.only }
   var total: Int { document.total }
   var rangeError: String? { document.rangeError }
@@ -236,21 +241,18 @@ import UniformTypeIdentifiers
   func installCapabilities(_ profile: PrinterCapabilities) {
     device.installCapabilities(profile)
     applySettings(o)
-    if copies > profile.maxCopies {
-      copies = profile.maxCopies
-      adjustment = tr("Some settings were adjusted for this printer. Review before printing.")
-    }
   }
   var submission: Submission {
     Submission(
       queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration,
       identity: printer?.identity)
   }
+  var copyLimit: Int { o.manual ? 99 : capabilities.maxCopies }
   var canSubmit: Bool {
     importReview == nil && !damagedRecovery && !readingCapabilities && canPrint
       && printer?.available == true
       && deviceState != .refusing && capabilities.duplexChoices.contains(o.duplex)
-      && (1...capabilities.maxCopies).contains(copies)
+      && (1...copyLimit).contains(copies)
   }
   func selectPrinter(_ id: String) {
     guard !busy, back == nil, !confirm, printers.contains(where: { $0.id == id }) else { return }
@@ -281,7 +283,7 @@ import UniformTypeIdentifiers
       options.stock = o.selectedPaper
       options.feed = o.feed
       options.mediaType = o.mediaType
-      let job = Plan(counts: [4], options: options, reverse: false)
+      let job = DuplexPlanner(counts: [4], options: options, documents: [sample.id])
       let request = Submission(
         queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true,
         identity: printer?.identity)
@@ -328,18 +330,18 @@ import UniformTypeIdentifiers
   var reviewInputs: ReviewInputs {
     ReviewInputs(
       job: submission, documents: docs.map(\.id), counts: counts, mode: pageMode,
-      range: rangeText, current: only ? index : nil, reverse: reverse, printer: printer,
+      range: rangeText, current: only ? index : nil, printer: printer,
       revision: device.printerRevision, state: deviceState, adjustment: adjustment,
       rangeError: rangeError, checking: readingCapabilities, language: language.code)
   }
 
   func reviewSnapshot() -> ReviewSnapshot {
-    ReviewSnapshot(inputs: reviewInputs, docs: docs, plan: plan)
+    ReviewSnapshot(inputs: reviewInputs, docs: docs, plan: plan.frozen())
   }
 
   func printReviewed(_ snapshot: ReviewSnapshot) {
     guard !busy, back == nil else { return }
-    guard snapshot.inputs == reviewInputs, canSubmit else {
+    guard snapshot.inputs == reviewInputs, snapshot.plan.revision == plan.revision, canSubmit else {
       error = tr("The print plan changed. Review it again before printing.")
       return
     }

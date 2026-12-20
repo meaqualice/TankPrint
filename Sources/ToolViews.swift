@@ -30,10 +30,14 @@ struct PrintReview: View {
               Label(report.warnings[i], systemImage: "exclamationmark.triangle").foregroundStyle(
                 .orange)
             }
-            if !checked.plan.backs.isEmpty {
+            if !checked.plan.second.isEmpty {
               if let profile = checked.inputs.job.feedProfile { FeedGuide(profile: profile) }
-              Text(checked.inputs.reverse ? tr("Reverse back order") : tr("Normal back order"))
-              if checked.plan.backs.first?.rotate == true { Text(tr("Rotate backs 180°")) }
+              Text(
+                checked.plan.reverseFirst
+                  ? tr("First pass in reverse order") : tr("Default first pass order"))
+              if checked.plan.second.first?.rotate == true {
+                Text(tr("Rotate the second pass by 180°"))
+              }
             }
             Text(tr("Original pages by file")).font(.headline)
             ForEach(report.files.indices, id: \.self) { i in
@@ -106,9 +110,9 @@ struct FeedGuide: View {
       }
       VStack {
         Image(
-          systemName: profile.outputFaceUp == profile.blankFaceUp
+          systemName: profile.outputFaceUp != profile.blankFaceUp
             ? "arrow.triangle.2.circlepath" : "arrow.right")
-        Text(profile.outputFaceUp == profile.blankFaceUp ? tr("Flip stack") : tr("Keep face"))
+        Text(profile.outputFaceUp != profile.blankFaceUp ? tr("Flip stack") : tr("Keep face"))
       }.foregroundStyle(.secondary)
       VStack {
         sheet(printed: !profile.blankFaceUp, topFirst: profile.topFirst)
@@ -136,20 +140,21 @@ struct CalibrationView: View {
             "Use the finished test sheets. If both passes printed on the same side, repeat with the stack flipped."
           ))
         Form {
-          Section(tr("After printing the fronts")) {
+          Section(tr("After the first pass")) {
             Toggle(tr("Printed side up"), isOn: $profile.outputFaceUp)
-            Toggle(tr("Sheet 1 was on top"), isOn: $profile.firstOnTop)
+            Toggle(tr("Page 4 was on top"), isOn: $profile.firstOnTop)
           }
           Section(tr("How you reloaded the stack")) {
             Toggle(tr("Blank side up"), isOn: $profile.blankFaceUp)
             Toggle(tr("Top edge first"), isOn: $profile.topFirst)
           }
           Section(tr("Result with long-edge binding")) {
-            Picker(tr("Behind page 1"), selection: $profile.reverse) {
+            Picker(tr("Behind page 1"), selection: $profile.reverseFirst) {
               Text("2").tag(false)
               Text("4").tag(true)
             }.pickerStyle(.segmented)
-            Toggle(tr("Back arrows point down when turned like a book"), isOn: $profile.rotate)
+            Toggle(
+              tr("Back arrows point down when turned like a book"), isOn: $profile.rotateSecond)
           }
         }.formStyle(.grouped)
         FeedGuide(profile: profile)
@@ -157,11 +162,11 @@ struct CalibrationView: View {
       } else {
         Text(
           tr(
-            "Load two sheets of %@. The first pass prints 1 and 3 with arrows at the top. Keep the stack together.",
+            "Load two sheets of %@. The first pass prints pages 4 and 2, in that order. Keep the stack together.",
             s.o.selectedPaper.label))
         Text(
           tr(
-            "Note which side faces up and which sheet is on top. Reload for the blank sides and note which edge enters first. Print the backs, then turn each sheet like a book."
+            "Turn the stack over and reload it blank side up, top edge first. Print pages 3 and 1, then check the pairs."
           ))
         HStack {
           ForEach(["1 → 2", "3 → 4"], id: \.self) { pair in

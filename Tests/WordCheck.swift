@@ -30,7 +30,7 @@ import PDFKit
       }
       try result.pdf.write(to: testDir.appendingPathComponent(stem + ".pdf"))
       let layout = Options(color: 0, up: 2)
-      let faces = Plan(counts: [2], options: layout).faces
+      let faces = DuplexPlanner(counts: [2], options: layout).faces
       let sheet = try Renderer.pdf([Source(doc)], faces, layout)
       precondition(PDFDocument(data: sheet)?.pageCount == 1)
       let review = try converter.convert(

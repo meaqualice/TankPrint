@@ -9,7 +9,8 @@ private final class FakeQueue {
   var fail = false
   func send(_ request: Submission, _ url: URL) throws -> Int32 {
     precondition(request.queue == "Fake" && request.copies == 3)
-    precondition(CGPDFDocument(url as CFURL)?.numberOfPages == 2)
+    precondition(request.arguments.contains("copies=1"))
+    precondition(CGPDFDocument(url as CFURL)?.numberOfPages == 6)
     if fail { throw Problem("no acknowledgment") }
     sent.append(url.lastPathComponent)
     return Int32(sent.count)
@@ -181,13 +182,13 @@ private final class FakeQueue {
     studio.installCapabilities(duplex)
     studio.applySettings(Options(color: 0, duplex: edge, up: 2))
     let plan = studio.plan
-    precondition(plan.sheets == 9 && plan.backs.isEmpty && plan.faces.count == 5)
-    precondition(plan.fronts.map(\.pages) == [[0, 1], [2, 3], [4], [], [0, 1], [2]])
+    precondition(plan.sheets == 9 && plan.second.isEmpty && plan.faces.count == 5)
+    precondition(plan.first.map(\.pages) == [[0, 1], [2, 3], [4], [], [0, 1], [2]])
     precondition(
-      plan.fronts.map(\.doc) == [0, 0, 0, 0, 1, 1] && !plan.fronts.contains(where: \.rotate))
-    let single = Plan(counts: [5], options: studio.o, copies: 4, current: (0, 2))
+      plan.first.map(\.doc) == [0, 0, 0, 0, 1, 1] && !plan.first.contains(where: \.rotate))
+    let single = DuplexPlanner(counts: [5], options: studio.o, copies: 4, current: (0, 2))
     precondition(
-      single.faces.count == 1 && single.fronts.map(\.pages) == [[2], []] && single.sheets == 4)
+      single.faces.count == 1 && single.first.map(\.pages) == [[2], []] && single.sheets == 4)
     let encoded = try JSONEncoder().encode(studio.submission)
     let decoded = try JSONDecoder().decode(Submission.self, from: encoded)
     precondition(decoded.arguments == studio.submission.arguments)
@@ -209,7 +210,7 @@ private final class FakeQueue {
     precondition(studio.submission.arguments.contains("sides=one-sided"))
     studio.applySettings(Options(duplex: 2, up: 2))
     precondition(
-      studio.plan.backs.count == 3 && studio.submission.arguments.contains("sides=one-sided"))
+      studio.plan.second.count == 3 && studio.submission.arguments.contains("sides=one-sided"))
   }
   let legacy = Data(
     #"{"paper":2,"medium":4,"color":1,"quality":1,"duplex":1,"up":2,"landscape":false,"fit":0,"resolution":2,"optimize":0,"intent":0}"#

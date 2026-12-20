@@ -11,7 +11,6 @@ import PDFKit
     self.selectedQueue = selectedQueue
   }
   var calibration: FeedProfile? { settings.calibrations[selectedQueue()] }
-  var reverse: Bool { calibration?.reverse ?? settings.legacyReverse }
   @Published var thumbnails = false
   @Published var showLargePreview = false
   struct PageAnchor {
@@ -52,7 +51,7 @@ import PDFKit
         rangeText = String(n + 1)
       }
       guard !only, oldValue.up != o.up || oldValue.layout.mode != o.layout.mode else { return }
-      let previous = Plan(counts: counts, options: oldValue, selection: chosen).faces
+      let previous = DuplexPlanner(counts: counts, options: oldValue, selection: chosen).faces
       guard previous.indices.contains(index), let anchor = previous[index].pages.first else {
         index = 0
         return
@@ -127,14 +126,14 @@ import PDFKit
     let documents: [UUID], counts: [Int]
     let options: Options
     let selected: IndexSet?
-    let single, reverse, rotate: Bool
+    let single, reverseFirst, rotateSecond: Bool
     let copies: Int
   }
   // One full imposition per session. Single-page navigation still shows all
   // originals, while its small print plan contains only the chosen page.
-  private var lastPlan: (PlanKey, Plan, [Face])?
+  private var lastPlan: (PlanKey, DuplexPlanner)?
   private(set) var planBuilds = 0
-  private var imposition: (PlanKey, Plan, [Face]) {
+  private var imposition: (PlanKey, DuplexPlanner) {
     var layout = o
     if only {
       layout.layout.mode = .grid
@@ -142,28 +141,38 @@ import PDFKit
     }
     let key = PlanKey(
       documents: docs.map(\.id), counts: counts, options: layout,
-      selected: chosen, single: only, reverse: reverse, rotate: calibration?.rotate ?? false,
+      selected: chosen, single: only, reverseFirst: calibration?.reverseFirst ?? false,
+      rotateSecond: calibration?.rotateSecond ?? false,
       copies: copies)
     if let lastPlan, lastPlan.0 == key { return lastPlan }
-    let value = Plan(
+    let value = DuplexPlanner(
       counts: key.counts, options: layout, copies: copies,
-      reverse: reverse, rotateBack: key.rotate, selection: key.selected)
+      reverseFirst: key.reverseFirst, rotateSecond: key.rotateSecond, selection: key.selected,
+      documents: key.documents)
     planBuilds += 1
-    let result = (key, value, only ? value.faces : value.previewFaces)
+    let result = (key, value)
     lastPlan = result
     return result
   }
-  var faces: [Face] { imposition.2 }
+  var faces: [Face] { imposition.1.faces }
   var focus: Face? {
     let f = faces
     return f.indices.contains(index) ? f[index] : nil
   }
-  var plan: Plan {
+  private var singlePlan: (PlanKey, Int, DuplexPlanner)?
+  var plan: DuplexPlanner {
     if !only { return imposition.1 }
+    let key = imposition.0
+    if let cached = singlePlan, cached.0 == key, cached.1 == index, cached.2.options == o {
+      return cached.2
+    }
     let selected = focus.map { ($0.doc, $0.pages[0]) }
-    return Plan(
-      counts: counts, options: o, copies: copies, current: selected,
-      reverse: reverse, rotateBack: calibration?.rotate ?? false)
+    let result = DuplexPlanner(
+      counts: key.counts, options: o, copies: copies, current: selected,
+      reverseFirst: key.reverseFirst, rotateSecond: key.rotateSecond,
+      selection: selected == nil ? IndexSet() : nil, documents: key.documents)
+    singlePlan = (key, index, result)
+    return result
   }
   var summary: String {
     if let chosen {

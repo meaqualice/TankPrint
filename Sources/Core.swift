@@ -101,6 +101,7 @@ struct Options: Codable, Hashable {
     }
   }
   var selectedPaper: Paper { stock ?? Paper.legacy[paper] }
+  var manual: Bool { duplex == 1 || duplex == 2 }
   var automatic: Bool { duplex == 3 || duplex == 4 }
   var sides: String {
     duplex == 3 ? "two-sided-long-edge" : duplex == 4 ? "two-sided-short-edge" : "one-sided"
@@ -257,6 +258,7 @@ struct Source: Identifiable {
 struct Face {
   let doc: Int
   let cells: [Int?]
+  var isPadding: Bool { cells.allSatisfy { $0 == nil } }
   var pages: [Int] { cells.compactMap { $0 } }
   let rotate: Bool
   init(_ doc: Int, _ pages: [Int], _ rotate: Bool = false) {
@@ -270,84 +272,6 @@ struct Face {
     self.rotate = rotate
   }
 }
-struct Plan {
-  var faces = [Face](), fronts = [Face](), backs = [Face]()
-  let copies: Int
-  let automatic: Bool
-  // Previews follow reading order, with the same back transform as the spool file.
-  // Keep faces untouched for reading-order PDF export.
-  var previewFaces: [Face] {
-    guard backs.first?.rotate == true else { return faces }
-    var previous: Int?
-    var isBack = false
-    return faces.map { face in
-      isBack = previous == face.doc && !isBack
-      previous = face.doc
-      return isBack ? Face(face.doc, cells: face.cells, rotate: true) : face
-    }
-  }
-  var sheets: Int { (automatic ? fronts.count / 2 : fronts.count) * copies }
-  init(
-    counts: [Int], options o: Options, copies: Int = 1, current: (Int, Int)? = nil,
-    reverse: Bool = true, rotateBack: Bool = false, selection: IndexSet? = nil
-  ) {
-    // Never combine different documents or copies on one physical sheet.
-    automatic = o.automatic
-    var pairs = [(Face, Face)]()
-    var offset = 0
-    for d in counts.indices {
-      defer { offset += counts[d] }
-      if let c = current, c.0 != d { continue }
-      let ids: [Int]
-      if let current {
-        ids = [current.1]
-      } else if let selection {
-        ids = selection.intersection(IndexSet(integersIn: offset..<(offset + counts[d]))).map {
-          $0 - offset
-        }
-      } else {
-        ids = Array(0..<counts[d])
-      }
-      if ids.isEmpty { continue }
-      var sides = [Face]()
-      switch o.layout.mode {
-      case .grid:
-        sides = stride(from: 0, to: ids.count, by: o.up).map {
-          Face(d, Array(ids[$0..<min($0 + o.up, ids.count)]))
-        }
-      case .repeatPage:
-        sides = ids.map { Face(d, Array(repeating: $0, count: o.up)) }
-      case .booklet:
-        let padded = ((ids.count + 3) / 4) * 4
-        func page(_ n: Int) -> Int? { n < ids.count ? ids[n] : nil }
-        for sheet in 0..<(padded / 4) {
-          let low = 2 * sheet
-          let high = padded - 1 - low
-          sides.append(Face(d, cells: [page(high), page(low)]))
-          sides.append(Face(d, cells: [page(low + 1), page(high - 1)]))
-        }
-      }
-      faces += sides
-      for i in stride(from: 0, to: sides.count, by: o.duplex == 0 ? 1 : 2) {
-        let back = o.duplex != 0 && i + 1 < sides.count ? sides[i + 1].cells : []
-        pairs.append(
-          (sides[i], Face(d, cells: back, rotate: !o.automatic && ((o.duplex == 2) != rotateBack))))
-      }
-    }
-    // Both passes use the same number of collated copies. Each copy has its own trailing blank.
-    self.copies = copies
-    if automatic {
-      // Keep pairs in reading order. The duplexer handles rotation and feed order.
-      fronts = pairs.flatMap { [$0.0, $0.1] }
-      return
-    }
-    fronts = pairs.map { $0.0 }
-    backs = pairs.map { $0.1 }
-    if backs.allSatisfy({ $0.pages.isEmpty }) { backs = [] }
-    if reverse { backs.reverse() }
-  }
-}
-
 enum Renderer {
   static func pdf(_ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool = false) throws
     -> Data

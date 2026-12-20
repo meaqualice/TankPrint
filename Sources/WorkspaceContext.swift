@@ -19,7 +19,6 @@ import Foundation
 
 @MainActor final class WorkspaceSettings: ObservableObject {
   let defaults: UserDefaults
-  let legacyReverse: Bool
   @Published var language: AppLanguage {
     didSet { defaults.set(language.rawValue, forKey: AppLanguage.key) }
   }
@@ -36,7 +35,6 @@ import Foundation
 
   init(defaults d: UserDefaults) {
     defaults = d
-    legacyReverse = d.object(forKey: "reverse") as? Bool ?? true
     language = AppLanguage(rawValue: d.string(forKey: AppLanguage.key) ?? "") ?? .system
     engine = DocumentEngine(rawValue: d.string(forKey: "docxEngine") ?? "") ?? .word
     if let data = d.data(forKey: "presets"),
@@ -46,7 +44,8 @@ import Foundation
       presets = list
     }
     defaultName = d.string(forKey: "defaultName") ?? "日常文档"
-    if let data = d.data(forKey: "feedProfiles"),
+    // Preserve v1 calibration data. Its reverse switch referred to the other pass.
+    if let data = d.data(forKey: "duplexProfiles.v2"),
       let saved = try? JSONDecoder().decode([String: FeedProfile].self, from: data)
     {
       calibrations = saved
@@ -95,7 +94,7 @@ import Foundation
   func saveCalibration(_ profile: FeedProfile, for id: String) {
     guard !id.isEmpty else { return }
     calibrations[id] = profile
-    defaults.set(try? JSONEncoder().encode(calibrations), forKey: "feedProfiles")
+    defaults.set(try? JSONEncoder().encode(calibrations), forKey: "duplexProfiles.v2")
   }
 }
 

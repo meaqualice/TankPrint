@@ -43,7 +43,7 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
     for column in [false, true] {
       var o = Options(color: 0, up: n, landscape: column)
       o.layout = Layout(columnFirst: column, border: true, gap: 3, margin: 5)
-      let plan = Plan(counts: [26], options: o)
+      let plan = DuplexPlanner(counts: [26], options: o)
       let slots = o.slots
       let gap = 3.0 * 72 / 25.4
       precondition(slots.count == n && o.fitsGrid && plan.faces.last!.pages.count < n)
@@ -60,7 +60,7 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
       checkCells(try Renderer.pdf([src], plan.faces, o, preview: true), plan.faces, o)
       try Renderer.write([src], plan.faces, o, to: temp.front)
       checkCells(try Data(contentsOf: temp.front), plan.faces, o)
-      try Renderer.write([src], plan.fronts, o, to: temp.back)
+      try Renderer.write([src], plan.first, o, to: temp.back)
       checkCells(try Data(contentsOf: temp.back), plan.faces, o)
       var changed = o
       changed.layout.border = false
@@ -70,7 +70,7 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
   print("PASS 6/9/12/25 合一、混合方向、末面、行列优先、间距与边距，预览/导出/打印逐格一致")
   var repeatOptions = Options(color: 0, up: 6)
   repeatOptions.setMode(.repeatPage, autoShort: false)
-  let repeatPlan = Plan(counts: [27], options: repeatOptions, selection: IndexSet([0, 9]))
+  let repeatPlan = DuplexPlanner(counts: [27], options: repeatOptions, selection: IndexSet([0, 9]))
   precondition(
     repeatPlan.faces.map(\.pages) == [[Int](repeating: 0, count: 6), [Int](repeating: 9, count: 6)])
   checkCells(
@@ -91,25 +91,25 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
     margins: .init(left: 300, bottom: 500, right: 600, top: 1000))
   precondition(
     abs(asymmetric.slots[0].maxX + asymmetric.slots[1].minX - asymmetric.size.width) < 0.01)
-  let auto = Plan(counts: [5, 3], options: book, copies: 2)
+  let auto = DuplexPlanner(counts: [5, 3], options: book, copies: 2)
   let expected: [[Int?]] = [[nil, 0], [1, nil], [nil, 2], [3, 4], [nil, 0], [1, 2]]
-  precondition(auto.sheets == 6 && auto.fronts.map(\.cells) == expected && auto.backs.isEmpty)
-  let pages = Plan(counts: [9], options: book, selection: IndexSet([1, 3, 5, 7]))
+  precondition(auto.sheets == 6 && auto.first.map(\.cells) == expected && auto.second.isEmpty)
+  let pages = DuplexPlanner(counts: [9], options: book, selection: IndexSet([1, 3, 5, 7]))
   precondition(pages.faces.map(\.pages) == [[7, 1], [3, 5]])
-  checkCells(try Renderer.pdf([src], pages.fronts, book), pages.fronts, book)
-  let file = Plan(counts: [5], options: book)
+  checkCells(try Renderer.pdf([src], Array(pages.first), book), Array(pages.first), book)
+  let file = DuplexPlanner(counts: [5], options: book)
   checkCells(try Renderer.pdf([src], file.faces, book), file.faces, book)
   let manual = PrinterCapabilities().adjusted(book)
   precondition(manual.duplex == 2 && manual.valid)
-  let sheets = Plan(counts: [8], options: manual, reverse: true)
+  let sheets = DuplexPlanner(counts: [8], options: manual)
   precondition(
-    sheets.fronts.map(\.pages) == [[7, 0], [5, 2]]
-      && sheets.backs.map(\.pages) == [[3, 4], [1, 6]])
-  precondition(sheets.backs.allSatisfy(\.rotate))
+    sheets.first.map(\.pages) == [[3, 4], [1, 6]]
+      && sheets.second.map(\.pages) == [[5, 2], [7, 0]])
+  precondition(!sheets.second.contains(where: \.rotate))
   for n in 1...27 {
-    let plan = Plan(counts: [n], options: book)
+    let plan = DuplexPlanner(counts: [n], options: book)
     precondition(
-      plan.sheets == (n + 3) / 4 && plan.fronts.flatMap(\.pages).sorted() == Array(0..<n))
+      plan.sheets == (n + 3) / 4 && plan.first.flatMap(\.pages).sorted() == Array(0..<n))
   }
   print("PASS 同页重复、边距越界保护、小册子逐文件补白及选页、手动与自动短边装订")
   let defaults = UserDefaults.standard

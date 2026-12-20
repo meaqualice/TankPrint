@@ -1,22 +1,21 @@
 import CoreGraphics
 import Foundation
 
-private typealias Path = PaperPath
-private typealias Face = Path.Impression
+typealias Path = PaperPath
 
 // Literal expectations use reading order. They never derive a back from a front,
 // sort a job, or call any production code. A nil back is an untouched sheet.
-private struct Pair: Codable, Equatable, CustomStringConvertible {
-  let front: Face
-  let back: Face?
-  init(_ front: Face, _ back: Face? = nil) {
+struct Pair: Codable, Equatable, CustomStringConvertible {
+  let front: Path.Impression
+  let back: Path.Impression?
+  init(_ front: Path.Impression, _ back: Path.Impression? = nil) {
     self.front = front
     self.back = back
   }
   var description: String { "\(front) / \(back?.description ?? "untouched")" }
 }
 
-private struct Difference: Codable, CustomStringConvertible {
+struct Difference: Codable, CustomStringConvertible {
   let position: Int
   let sheetID: Int?
   let expected: String
@@ -26,13 +25,12 @@ private struct Difference: Codable, CustomStringConvertible {
   }
 }
 
-private func inspect(_ result: Path.Result, expected: [Pair], readingFlip: Path.Flip) -> Difference?
-{
+func inspect(_ result: Path.Result, expected: [Pair], readingFlip: Path.Flip) -> Difference? {
   var seen = Set<Int>()
   for i in 0..<max(result.output.count, expected.count) {
-    let wanted = expected.indices.contains(i) ? expected[i].description : "end of stack"
     func mismatch(_ id: Int?, _ actual: String) -> Difference {
-      Difference(position: i + 1, sheetID: id, expected: wanted, actual: actual)
+      let wanted = expected.indices.contains(i) ? expected[i].description : "end of stack"
+      return Difference(position: i + 1, sheetID: id, expected: wanted, actual: actual)
     }
     guard result.output.indices.contains(i) else {
       if let stop = result.stopped {
@@ -73,7 +71,7 @@ private func inspect(_ result: Path.Result, expected: [Pair], readingFlip: Path.
   return nil
 }
 
-private struct Scenario: Codable {
+struct Scenario: Codable {
   var input: Path.Input
   var expected: [Pair]
   var readingFlip: Path.Flip = .leftRight
@@ -86,18 +84,18 @@ private struct Trace: Codable {
   let difference: Difference?
 }
 
-private func page(_ n: Int, _ document: String = "A", _ copy: Int = 1) -> Face {
-  Face(document: document, copy: copy, cells: [n])
+private func page(_ n: Int, _ document: String = "A", _ copy: Int = 1) -> Path.Impression {
+  Path.Impression(document: document, copy: copy, cells: [n])
 }
-private func pad(_ copy: Int = 1, mark: Bool = false) -> Face {
-  Face(document: "A", copy: copy, cells: [], mark: mark)
+private func pad(_ copy: Int = 1, mark: Bool = false) -> Path.Impression {
+  Path.Impression(document: "A", copy: copy, cells: [], mark: mark)
 }
-private func grid(_ pages: Int?...) -> Face {
-  Face(document: "A", copy: 1, cells: pages)
+private func grid(_ pages: Int?...) -> Path.Impression {
+  Path.Impression(document: "A", copy: 1, cells: pages)
 }
 
 private func sample(
-  _ name: String, _ first: [Face], _ second: [Face]?, _ expected: [Pair],
+  _ name: String, _ first: [Path.Impression], _ second: [Path.Impression]?, _ expected: [Pair],
   device: Path.Device = .a
 ) -> Scenario {
   let input = Path.Input(
@@ -106,7 +104,7 @@ private func sample(
   return Scenario(input: input, expected: expected)
 }
 
-private func fixtures() -> [Scenario] {
+func fixtures() -> [Scenario] {
   let a = page(1)
   let b = page(2)
   let c = page(3)
@@ -172,7 +170,7 @@ private func cases() -> [Scenario] {
   for (name, device) in [("A", Path.Device.a), ("B", .b), ("C", .c), ("D", .d)] {
     for reverse in [false, true] {
       for rotate in [false, true] {
-        let faces = second.map { value -> Face in
+        let faces = second.map { value -> Path.Impression in
           var ink = value
           ink.degrees = rotate ? 180 : 0
           return ink
@@ -311,73 +309,75 @@ private func execute(_ scenario: Scenario) -> Trace {
     difference: inspect(result, expected: scenario.expected, readingFlip: scenario.readingFlip))
 }
 
-@main struct PhysicalPrinterCheck {
-  static func main() throws {
-    let directory = URL(fileURLWithPath: "build/duplex-p0/traces", isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let decoder = JSONDecoder()
-    var scenarios = cases()
-    // Read actual raster payloads in job order. The oracle still uses the literal eight-page stack.
-    func stream(_ name: String, _ order: [Int]) throws -> [Face] {
-      let pdf = try PhysicalPrinterPDF.generate(order.map { .init(document: 1, page: $0) })
-      try pdf.write(to: directory.appendingPathComponent(name + ".pdf"), options: .atomic)
-      return try PhysicalPrinterPDF.read(pdf).map {
-        page($0.page, $0.document == 1 ? "A" : "unknown")
+#if !PLANNER_CHECK
+  @main struct PhysicalPrinterCheck {
+    static func main() throws {
+      let directory = URL(fileURLWithPath: "build/duplex-p0/traces", isDirectory: true)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      let decoder = JSONDecoder()
+      var scenarios = cases()
+      // Read actual raster payloads in job order. The oracle still uses the literal eight-page stack.
+      func stream(_ name: String, _ order: [Int]) throws -> [Path.Impression] {
+        let pdf = try PhysicalPrinterPDF.generate(order.map { .init(document: 1, page: $0) })
+        try pdf.write(to: directory.appendingPathComponent(name + ".pdf"), options: .atomic)
+        return try PhysicalPrinterPDF.read(pdf).map {
+          page($0.page, $0.document == 1 ? "A" : "unknown")
+        }
       }
-    }
-    var raster = scenarios.first { $0.input.name == "A-order0-turn0" }!
-    raster.input.name = "pdf8"
-    raster.input.first.faces = try stream("backs", [8, 6, 4, 2])
-    raster.input.second!.faces = try stream("fronts", [7, 5, 3, 1])
-    scenarios.append(raster)
-    raster.input.name = "pdfSwapped"
-    raster.input.second!.faces = try stream("swapped", [7, 3, 5, 1])
-    raster.shouldPass = false
-    scenarios.append(raster)
-    precondition(Set(scenarios.map { $0.input.name }).count == scenarios.count)
-    var rejected = 0
-    for scenario in scenarios {
-      let trace = execute(scenario)
-      let name = scenario.input.name
-      let url = directory.appendingPathComponent(name + ".json")
-      let data = try encoder.encode(trace)
-      try data.write(to: url, options: .atomic)
-      let restored = try decoder.decode(Trace.self, from: Data(contentsOf: url))
-      let replay = try encoder.encode(execute(restored.scenario))
-      precondition(replay == data, "Nondeterministic trace \(url.path)")
-      if let difference = trace.difference {
-        guard !scenario.shouldPass else { fatalError("\(url.path): \(difference)") }
-        rejected += 1
-      } else {
-        precondition(scenario.shouldPass, "Missed invalid stack: \(url.path)")
+      var raster = scenarios.first { $0.input.name == "A-order0-turn0" }!
+      raster.input.name = "pdf8"
+      raster.input.first.faces = try stream("backs", [8, 6, 4, 2])
+      raster.input.second!.faces = try stream("fronts", [7, 5, 3, 1])
+      scenarios.append(raster)
+      raster.input.name = "pdfSwapped"
+      raster.input.second!.faces = try stream("swapped", [7, 3, 5, 1])
+      raster.shouldPass = false
+      scenarios.append(raster)
+      precondition(Set(scenarios.map { $0.input.name }).count == scenarios.count)
+      var rejected = 0
+      for scenario in scenarios {
+        let trace = execute(scenario)
+        let name = scenario.input.name
+        let url = directory.appendingPathComponent(name + ".json")
+        let data = try encoder.encode(trace)
+        try data.write(to: url, options: .atomic)
+        let restored = try decoder.decode(Trace.self, from: Data(contentsOf: url))
+        let replay = try encoder.encode(execute(restored.scenario))
+        precondition(replay == data, "Nondeterministic trace \(url.path)")
+        if let difference = trace.difference {
+          guard !scenario.shouldPass else { fatalError("\(url.path): \(difference)") }
+          rejected += 1
+        } else {
+          precondition(scenario.shouldPass, "Missed invalid stack: \(url.path)")
+        }
+        validateMechanics(trace)
       }
-      validateMechanics(trace)
-    }
-    print(
-      "PASS P0 physical printer A–F: \(scenarios.count-rejected) correct stacks, \(rejected) negative controls rejected"
-    )
-    print("PASS P0 deterministic JSON replay: \(scenarios.count) scenarios in \(directory.path)")
+      print(
+        "PASS P0 physical printer A–F: \(scenarios.count-rejected) correct stacks, \(rejected) negative controls rejected"
+      )
+      print("PASS P0 deterministic JSON replay: \(scenarios.count) scenarios in \(directory.path)")
 
-    let labels =
-      (1...8).map { PhysicalPrinterPDF.Label(document: 1, page: $0) }
-      + [.init(document: 2, page: 7), .init(document: 255, page: 65535)]
-    let data = try PhysicalPrinterPDF.generate(labels)
-    try data.write(to: directory.appendingPathComponent("source.pdf"), options: .atomic)
-    let decoded = try PhysicalPrinterPDF.read(data)
-    precondition(decoded == labels)
-    for transform in [
-      CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 240, ty: 320),
-      CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 240, ty: 0),
-    ] {
-      do {
-        _ = try PhysicalPrinterPDF.read(data, transform: transform)
-        fatalError("Missed rotated or mirrored sheet")
-      } catch PhysicalPrinterPDF.Failure.badCorners {}
+      let labels =
+        (1...8).map { PhysicalPrinterPDF.Label(document: 1, page: $0) }
+        + [.init(document: 2, page: 7), .init(document: 255, page: 65535)]
+      let data = try PhysicalPrinterPDF.generate(labels)
+      try data.write(to: directory.appendingPathComponent("source.pdf"), options: .atomic)
+      let decoded = try PhysicalPrinterPDF.read(data)
+      precondition(decoded == labels)
+      for transform in [
+        CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 240, ty: 320),
+        CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 240, ty: 0),
+      ] {
+        do {
+          _ = try PhysicalPrinterPDF.read(data, transform: transform)
+          fatalError("Missed rotated or mirrored sheet")
+        } catch PhysicalPrinterPDF.Failure.badCorners {}
+      }
+      print(
+        "PASS P0 PDF raster: document/page codes, arrow, asymmetric corners, rotation and mirror controls"
+      )
     }
-    print(
-      "PASS P0 PDF raster: document/page codes, arrow, asymmetric corners, rotation and mirror controls"
-    )
   }
-}
+#endif

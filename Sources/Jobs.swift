@@ -66,7 +66,7 @@ enum SubmissionBlock: LocalizedError {
         "The printer no longer supports these settings. Review paper, tray, color, quality and copies."
       )
     case .changed: return tr("The print plan changed. Review it again before printing.")
-    case .canceled: return tr("Backs not sent")
+    case .canceled: return tr("Second pass not sent")
     }
   }
 }
@@ -89,10 +89,11 @@ struct Submission: Codable, Equatable {
   var feedProfile: FeedProfile?
   var calibrationTrial: Bool?
   var identity: Data?
+  var deviceCopies: Int { options.manual ? 1 : copies }
   var arguments: [String] {
     // Diagnostics also work before the first capabilities query.
     let caps = profile ?? PrinterCapabilities(papers: Paper.legacy)
-    return caps.arguments(for: options) + ["copies=\(copies)", "Collate=True"]
+    return caps.arguments(for: options) + ["copies=\(deviceCopies)", "Collate=True"]
   }
 
   func checkedArguments(_ current: PrinterCapabilities) throws -> [String] {
@@ -113,7 +114,7 @@ struct Submission: Codable, Equatable {
     {
       throw SubmissionBlock.unknown
     }
-    guard current.maxCopies >= copies, copies >= 1,
+    guard current.maxCopies >= deviceCopies, (1...99).contains(copies),
       current.duplexChoices.contains(options.duplex), current.colorChoices.contains(options.color),
       current.qualityChoices.contains(options.quality), !current.mediaConflict(options)
     else { throw SubmissionBlock.unsupported }
@@ -123,7 +124,7 @@ struct Submission: Codable, Equatable {
       matched.dpi == options.dpi, matched.optimize == options.optimize,
       matched.intent == options.intent
     else { throw SubmissionBlock.unsupported }
-    let fresh = current.arguments(for: options) + ["copies=\(copies)", "Collate=True"]
+    let fresh = current.arguments(for: options) + ["copies=\(deviceCopies)", "Collate=True"]
     guard matched.selectedPaper == options.selectedPaper, fresh == arguments else {
       throw SubmissionBlock.changed
     }
@@ -204,13 +205,13 @@ enum JobState: Int {
 
 struct TrackedJob: Identifiable {
   enum Pass {
-    case single, fronts, backs, automatic
+    case single, first, second, automatic
     var label: String {
       switch self {
       case .single: return tr("Single-sided")
       case .automatic: return tr("Automatic duplex")
-      case .fronts: return tr("Front sides")
-      case .backs: return tr("Back sides")
+      case .first: return tr("First pass")
+      case .second: return tr("Second pass")
       }
     }
   }
@@ -230,7 +231,7 @@ struct TrackedJob: Identifiable {
     if let result, result != .unknown {
       state = result
       if result == .completed {
-        if pass == .fronts, let files = retry?.files {
+        if pass == .first, let files = retry?.files {
           try? FileManager.default.removeItem(at: files.front)
         }
         retry = nil
@@ -246,7 +247,7 @@ struct TrackedJob: Identifiable {
   }
 }
 
-// Only the back PDF survives a normal exit. Publish the manifest and PDF together
+// Only the second-pass PDF survives a normal exit. Publish the manifest and PDF together
 // before contacting CUPS. A missing acknowledgement must never trigger a replay.
 struct RecoveryStore {
   struct Record: Codable {
@@ -302,7 +303,7 @@ struct RecoveryStore {
     return Data(hash.finalize())
   }
 
-  func stage(_ files: PrintFiles, _ request: Submission) throws -> Record {
+  func stage(_ files: PrintFiles, _ request: Submission, task: UUID = UUID()) throws -> Record {
     let fm = FileManager.default
     let staging = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(
@@ -311,12 +312,12 @@ struct RecoveryStore {
     defer { try? fm.removeItem(at: staging) }
     let saved = staging.appendingPathComponent("back.pdf")
     try fm.copyItem(at: files.back, to: saved)
-    guard let fronts = CGPDFDocument(files.front as CFURL) else {
+    guard let first = CGPDFDocument(files.front as CFURL) else {
       throw CocoaError(.fileReadCorruptFile)
     }
     let record = Record(
-      request: request, version: 1, taskID: UUID(),
-      pages: fronts.numberOfPages, digest: try Self.digest(files.back))
+      request: request, version: DuplexPlanner.format, taskID: task,
+      pages: first.numberOfPages, digest: try Self.digest(files.back))
     try record.verify(saved)
     try RecoveryStore(folder: staging).save(record)
     try fm.moveItem(at: staging, to: folder)
@@ -327,7 +328,7 @@ struct RecoveryStore {
   }
   func read() throws -> Record {
     let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
-    guard record.version == 1, record.pages > 0, record.digest.count == 32,
+    guard record.version == DuplexPlanner.format, record.pages > 0, record.digest.count == 32,
       [1, 2].contains(record.request.options.duplex),
       record.backNumber.map({ $0 > 0 && !record.sendingBack }) ?? true,
       record.request.options.valid, (1...99).contains(record.request.copies),

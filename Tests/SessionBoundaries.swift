@@ -118,14 +118,23 @@ import PDFKit
 
   main.pageMode = .all
   quick.pageMode = .all
-  main.saveCalibration(FeedProfile(reverse: false), for: main.queue)
+  let v1 = Data(
+    #"{"Office":{"outputFaceUp":true,"firstOnTop":true,"blankFaceUp":false,"topFirst":true,"reverse":true,"rotate":true}}"#
+      .utf8)
+  defaults.set(v1, forKey: "feedProfiles")
+  defaults.set(true, forKey: "reverse")
+  let clean = WorkspaceSettings(defaults: defaults)
+  precondition(clean.calibrations.isEmpty)
+  main.saveCalibration(FeedProfile(reverseFirst: false), for: main.queue)
+  precondition(defaults.data(forKey: "feedProfiles") == v1)
   let shown = quick.reviewSnapshot()
   let before = (mainUpdates, quickUpdates)
-  let profile = FeedProfile(reverse: true, rotate: true)
+  let profile = FeedProfile(reverseFirst: true, rotateSecond: true)
   main.saveCalibration(profile, for: main.queue)
   precondition(mainUpdates > before.0 && quickUpdates > before.1)
   precondition(shown.inputs != quick.reviewInputs && quick.calibration == profile)
-  precondition(quick.plan.backs.allSatisfy(\.rotate) && !shown.plan.backs.contains(where: \.rotate))
+  precondition(
+    quick.plan.second.allSatisfy(\.rotate) && !shown.plan.second.contains(where: \.rotate))
   main.engine = .libre
   let item = Preset(name: "Local", settings: Options(color: 0))
   try quick.storePreset(item)

@@ -113,7 +113,7 @@ private final class PaperlessQueue {
   b.printJob()
   precondition(!b.busy)
   let active = session("main")
-  precondition(active.history.first?.pass == .backs)
+  precondition(active.history.first?.pass == .second)
   let received = active.history[0]
   update(active, .completed, active.frontJob!)
   update(active, .aborted, received)
@@ -143,20 +143,21 @@ private final class PaperlessQueue {
   print("PASS P0-2 双窗口准备、试印、重试、翻纸和背面在途互斥，异队列及双记录恢复")
 
   let defaults = UserDefaults.standard
-  let previous = defaults.data(forKey: "feedProfiles")
-  defer { defaults.set(previous, forKey: "feedProfiles") }
+  let previous = defaults.data(forKey: "duplexProfiles.v2")
+  defer { defaults.set(previous, forKey: "duplexProfiles.v2") }
   let main = session("review-main")
   let quick = session("review-quick", context: main.context)
-  main.saveCalibration(FeedProfile(reverse: false), for: id)
+  main.saveCalibration(FeedProfile(reverseFirst: false), for: id)
   quick.confirm = true
   let shown = quick.reviewSnapshot()
-  precondition(shown.check().errors.isEmpty && shown.plan.backs.map(\.pages) == [[1], [3]])
-  main.saveCalibration(FeedProfile(reverse: true, rotate: true), for: id)
+  precondition(shown.check().errors.isEmpty && shown.plan.first.map(\.pages) == [[3], [1]])
+  main.saveCalibration(FeedProfile(reverseFirst: true, rotateSecond: true), for: id)
   quick.printReviewed(shown)
   precondition(!quick.busy && !quick.error.isEmpty)
   let changed = quick.reviewSnapshot()
   precondition(
-    changed.plan.backs.map(\.pages) == [[3], [1]] && changed.plan.backs.allSatisfy(\.rotate))
+    changed.plan.first.map(\.pages) == [[1], [3]] && changed.plan.second.map(\.pages) == [[2], [0]]
+      && changed.plan.second.allSatisfy(\.rotate))
   let printers = quick.printers
   quick.printers = []
   quick.printers = printers
@@ -174,11 +175,13 @@ private final class PaperlessQueue {
   precondition(!quick.busy)
   let accepted = quick.reviewSnapshot()
   quick.printReviewed(accepted)
-  main.saveCalibration(FeedProfile(reverse: false), for: id)
+  main.saveCalibration(FeedProfile(reverseFirst: false), for: id)
   try await idle(quick)
   precondition(quick.back?.request.feedProfile == accepted.inputs.job.feedProfile)
   print("PASS P0-3 跨窗口校准、队列消失又恢复、能力变化撤销确认，已提交计划保持不变")
 
+  let savedPlan = try quick.recovery.read()
+  precondition(savedPlan.taskID == accepted.plan.task && savedPlan.version == accepted.plan.version)
   let saved = quick.recovery.folder.appendingPathComponent("back.pdf")
   let manifest = quick.recovery.folder.appendingPathComponent("job.json")
   let valid = try Data(contentsOf: saved)
@@ -193,6 +196,10 @@ private final class PaperlessQueue {
   }
   try valid.write(to: saved, options: .atomic)
   var record = try JSONSerialization.jsonObject(with: contents) as! [String: Any]
+  var previousVersion = record
+  previousVersion["version"] = 1
+  try JSONSerialization.data(withJSONObject: previousVersion).write(to: manifest, options: .atomic)
+  precondition(session("review-quick").damagedRecovery)
   var job = record["request"] as! [String: Any]
   var opts = job["options"] as! [String: Any]
   opts["landscape"] = true
@@ -274,15 +281,20 @@ private final class PaperlessQueue {
           }
           c.closePDF()
           s.docs = [Source(PDFDocument(data: data as Data)!)]
-          s.saveCalibration(FeedProfile(reverse: false, rotate: compensation), for: s.queue)
+          s.saveCalibration(
+            FeedProfile(reverseFirst: false, rotateSecond: compensation), for: s.queue)
           s.o = o
-          s.index = 1
-          let back = s.plan.backs[0]
-          precondition(back.rotate == ((edge == 2) != compensation))
-          precondition(!Renderer.mayClip(s.docs[0], back, o))
-          let output = try Renderer.pdf(s.docs, [back], o)
+          s.index = 0
+          let front = s.plan.second.last!
+          precondition(front.rotate == ((edge == 2 && !booklet) != compensation))
+          precondition(!s.plan.first.contains(where: \.rotate))
+          precondition(!Renderer.mayClip(s.docs[0], front, o))
+          let reading = s.plan.faces[0]
+          let original = try Renderer.pdf(s.docs, [reading], o)
           let preview = try await s.previewCache.render(s.previewRequests()[0])
-          precondition(pixels(output, o) == pixels(preview, o))
+          precondition(!reading.rotate && pixels(original, o) == pixels(preview, o))
+          let output = try Renderer.pdf(s.docs, [front], o)
+          precondition((pixels(output, o) != pixels(original, o)) == front.rotate)
         }
       }
     }

@@ -27,9 +27,9 @@ import PDFKit
   precondition(s.plan.sheets == 3)
   s.pageMode = .single
   s.index = 3
-  precondition(s.plan.fronts[0].pages == [3] && s.faces.count == 4)
+  precondition(s.plan.first[0].pages == [3] && s.faces.count == 4)
   s.index = 0
-  precondition(s.plan.fronts[0].pages == [0])
+  precondition(s.plan.first[0].pages == [0])
   print("PASS P1-7 拼版按文档版本、选页、份数缓存，保持单页定位")
 
   func wait(_ label: String, _ ready: () -> Bool) async throws {

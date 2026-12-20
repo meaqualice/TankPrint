@@ -59,11 +59,11 @@ import PDFKit
     to: URL(fileURLWithPath: "build/TankPrint-Feed.pdf"))
   precondition(chart.document.string?.contains("1200") == true)
   let imported = try Source(url: temp.front)
-  let plan = Plan(counts: [1], options: Options(fit: 1))
   let request = Submission(queue: "Test", options: Options(fit: 1), copies: 1)
   func check(_ doc: Source) -> Preflight {
     Preflight(
-      plan: plan, docs: [doc], job: request, printer: printer, state: .ready, adjustment: "",
+      plan: DuplexPlanner(counts: [1], options: request.options, documents: [doc.id]), docs: [doc],
+      job: request, printer: printer, state: .ready, adjustment: "",
       rangeError: nil)
   }
   precondition(check(imported).errors.isEmpty && check(imported).warnings.count == 2)
@@ -83,7 +83,7 @@ import PDFKit
     media: ["recycled", "stationery"], sources: ["tray-1", "tray-2"])
   var o = caps.adjusted(Options(duplex: 1))
   o.feed = "tray-2"
-  let manual = Plan(counts: [4], options: o)
+  let manual = DuplexPlanner(counts: [4], options: o, documents: [feed.id])
   let blocked = Preflight(
     plan: manual, docs: [feed],
     job: Submission(queue: "Test", options: o, copies: 1, profile: caps),
@@ -96,13 +96,29 @@ import PDFKit
   o.mediaType = "recycled"
   precondition(!caps.mediaConflict(o))
   print("PASS 打印前检查、PDF 和图片变更、介质冲突、校准提醒和裁切风险")
+  s.docs = [feed]
+  s.o = Options(color: 0, duplex: 1)
+  s.copies = 99
+  s.installCapabilities(PrinterCapabilities(maxCopies: 1))
+  let expanded = s.reviewSnapshot()
+  precondition(expanded.check().errors.isEmpty && expanded.plan.first.count == 198)
+  precondition(expanded.inputs.job.deviceCopies == 1 && expanded.plan.copies == 99)
+  let repeated = s.reviewSnapshot()
+  precondition(
+    repeated.plan.task != expanded.plan.task && repeated.plan.revision == expanded.plan.revision)
+  let mismatched = ReviewSnapshot(
+    inputs: expanded.inputs, docs: [Source(feed.document)], plan: expanded.plan)
+  precondition(!mismatched.check().errors.isEmpty)
+  s.o.duplex = 0
+  precondition(s.copies == 1)
+  print("PASS P1 冻结计划、同页数换文件拒绝、设备份数限制和任务隔离")
   let id = "test-" + UUID().uuidString
   let defaults = UserDefaults.standard
-  let previous = defaults.data(forKey: "feedProfiles")
-  defer { defaults.set(previous, forKey: "feedProfiles") }
+  let previous = defaults.data(forKey: "duplexProfiles.v2")
+  defer { defaults.set(previous, forKey: "duplexProfiles.v2") }
   let profile = FeedProfile(
-    outputFaceUp: false, firstOnTop: false, blankFaceUp: true, topFirst: false, reverse: false,
-    rotate: true)
+    outputFaceUp: false, firstOnTop: false, blankFaceUp: true, topFirst: false, reverseFirst: false,
+    rotateSecond: true)
   s.saveCalibration(profile, for: id)
   let restored = Studio(recovery: store, initialQueue: id)
   precondition(restored.calibration == profile && s.calibration == nil)
@@ -111,12 +127,13 @@ import PDFKit
   restored.rangeText = "1-3"
   restored.copies = 3
   restored.o = Options(duplex: 1)
-  precondition(restored.plan.sheets == 6 && restored.plan.backs.map(\.pages) == [[1], []])
-  precondition(restored.plan.backs.allSatisfy(\.rotate))
+  precondition(
+    restored.plan.sheets == 6 && restored.plan.first.map(\.pages) == [[], [1], [], [1], [], [1]])
+  precondition(restored.plan.second.allSatisfy(\.rotate))
   restored.o.duplex = 2
-  precondition(!restored.plan.backs.contains(where: \.rotate))
+  precondition(!restored.plan.second.contains(where: \.rotate))
   restored.o.duplex = 3
-  precondition(restored.plan.backs.isEmpty && !restored.plan.fronts.contains(where: \.rotate))
+  precondition(restored.plan.second.isEmpty && !restored.plan.first.contains(where: \.rotate))
   let saved = try JSONDecoder().decode(
     Submission.self, from: JSONEncoder().encode(restored.submission))
   precondition(saved.feedProfile == profile)

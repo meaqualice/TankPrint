@@ -26,9 +26,9 @@ import SwiftUI
     do {
       let source = try TestCharts.make(calibration: true)
       let options = caps.adjusted(Options(color: 0, duplex: 1))
-      let plan = Plan(counts: [4], options: options)
-      try Renderer.write([source], plan.fronts, options, to: root.front)
-      try Renderer.write([source], plan.backs, options, to: root.back)
+      let plan = DuplexPlanner(counts: [4], options: options)
+      try Renderer.write([source], plan.first, options, to: root.front)
+      try Renderer.write([source], plan.second, options, to: root.back)
       let store = RecoveryStore(folder: root.folder.appendingPathComponent("Quick"))
       var record = try store.stage(
         root, Submission(queue: printer.id, options: options, copies: 1, profile: caps))

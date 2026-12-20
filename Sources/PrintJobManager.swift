@@ -154,8 +154,8 @@ import Foundation
         clearRecovery()
         back = nil
         uncertainBack = false
-        note = tr("Backs not sent")
-        error = tr("Front job failed or was canceled. Backs were not sent.")
+        note = tr("Second pass not sent")
+        error = tr("The first pass failed or was canceled. The second pass was not sent.")
       }
     }
     if backConflict { return }
@@ -172,7 +172,8 @@ import Foundation
     guard !backConflict else { return }
     backConflict = true
     uncertainBack = true
-    error = tr("Front status changed after back submission began. Check both jobs and the output.")
+    error = tr(
+      "First pass status changed after the second pass began. Check both jobs and the output.")
     if let i = history.firstIndex(where: { $0.id == back?.frontID }) { history[i].retry = nil }
     activity.attempt {
       var saved = try recovery.read()
@@ -184,7 +185,7 @@ import Foundation
     guard recovery.exists else { return }
     do {
       let (record, files) = try recovery.restore()
-      var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .fronts)
+      var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .first)
       if record.front == 0 { front.state = .unknown }
       history.insert(front, at: 0)
       back = PendingBack(
@@ -193,7 +194,7 @@ import Foundation
       uncertainBack = record.sendingBack || backConflict
       if let number = record.backNumber {
         let job = TrackedJob(
-          queue: record.request.queue, number: number, pass: .backs,
+          queue: record.request.queue, number: number, pass: .second,
           retry: RetryData(request: record.request, files: files))
         history.insert(job, at: 0)
         backJobID = job.id
@@ -201,7 +202,8 @@ import Foundation
     } catch {
       damagedRecovery = true
       self.error = tr(
-        "Saved backs are damaged or from an older version. Check the queue before discarding.")
+        "The saved second pass is damaged or from an older version. Check the queue before discarding."
+      )
     }
   }
 
@@ -222,7 +224,7 @@ import Foundation
       }
       note =
         uncertainBack || backJobID != nil
-        ? tr("Local recovery discarded. Check the queue.") : tr("Backs not sent")
+        ? tr("Local recovery discarded. Check the queue.") : tr("Second pass not sent")
       backJobID = nil
       back = nil
       backConflict = false
@@ -265,7 +267,7 @@ import Foundation
       history[index].canRetry, let saved = history[index].retry
     else { return }
     let pass = history[index].pass
-    if pass == .backs {
+    if pass == .second {
       guard id == backJobID, let pending = back else { return }
       sendBack(pending, retrying: id)
       return
@@ -293,11 +295,15 @@ import Foundation
     sendBack(pending)
   }
 
-  func prepare(_ job: Plan, _ request: Submission, _ sources: [Source]) {
+  func prepare(_ job: DuplexPlanner, _ request: Submission, _ sources: [Source]) {
     guard !busy, !damagedRecovery, back == nil else { return }
+    guard job.matches(request, sources), !job.first.isEmpty else {
+      error = tr("The print plan changed. Review it again before printing.")
+      return
+    }
     let id = UUID()
     guard reserve(.preparing(request.queue, id)) else { return }
-    let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.backs.isEmpty ? .single : .fronts)
+    let pass: TrackedJob.Pass = job.automatic ? .automatic : (job.second.isEmpty ? .single : .first)
     progress = 0
     note = tr("Preparing to print…")
     let worker = Task.detached(priority: .userInitiated) {
@@ -306,7 +312,7 @@ import Foundation
         try sources[doc].verifyOriginal()
       }
       let files = try PrintFiles()
-      for (side, faces, url) in [(pass, job.fronts, files.front), (.backs, job.backs, files.back)]
+      for (side, faces, url) in [(pass, job.first, files.front), (.second, job.second, files.back)]
       where !faces.isEmpty {
         try Renderer.write(sources, faces, request.options, to: url) { count in
           Task { @MainActor in self.reportProgress(id, side, count, faces.count) }
@@ -330,7 +336,7 @@ import Foundation
         guard !worker.isCancelled else { throw CancellationError() }
         preparation = nil
         phase = .submitting(request.queue)
-        try await submit(RetryData(request: request, files: files), pass: pass)
+        try await submit(RetryData(request: request, files: files), pass: pass, task: job.task)
       } catch is CancellationError {
         note = tr("Preparation canceled")
       } catch {
@@ -342,22 +348,22 @@ import Foundation
     }
   }
 
-  private func submit(_ data: RetryData, pass: TrackedJob.Pass) async throws {
-    precondition(pass != .backs)
+  private func submit(_ data: RetryData, pass: TrackedJob.Pass, task: UUID = UUID()) async throws {
+    precondition(pass != .second)
     let request = data.request
     let files = data.files
     let send = service.sendFile
     let store = recovery
     note = tr("Submitting to CUPS…")
     var staged: RecoveryStore.Record?
-    if pass == .fronts {
-      staged = try await Task.detached { try store.stage(files, request) }.value
+    if pass == .first {
+      staged = try await Task.detached { try store.stage(files, request, task: task) }.value
     }
     let number: Int32
     do {
       number = try await Task.detached { try send(request, files.front, nil) }.value
     } catch {
-      if pass == .fronts {
+      if pass == .first {
         if error is SubmissionBlock { clearRecovery() } else { restoreBack() }
       }
       note =
@@ -415,7 +421,8 @@ import Foundation
         guard current() else { return }
         damagedRecovery = true
         self.error = tr(
-          "Saved backs are damaged or from an older version. Check the queue before discarding.")
+          "The saved second pass is damaged or from an older version. Check the queue before discarding."
+        )
         return
       }
       guard current() else { return }
@@ -424,7 +431,8 @@ import Foundation
       else {
         damagedRecovery = true
         error = tr(
-          "Saved backs are damaged or from an older version. Check the queue before discarding.")
+          "The saved second pass is damaged or from an older version. Check the queue before discarding."
+        )
         return
       }
       var record = original
@@ -444,7 +452,7 @@ import Foundation
         }.value
         let data = RetryData(request: pending.request, files: pending.files)
         let job = TrackedJob(
-          queue: pending.request.queue, number: number, pass: .backs, retry: data)
+          queue: pending.request.queue, number: number, pass: .second, retry: data)
         history.insert(job, at: 0)
         if let i = history.firstIndex(where: { $0.id == previous }) { history[i].retry = nil }
         backJobID = job.id

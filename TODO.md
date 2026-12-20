@@ -1,6 +1,6 @@
 # TankPrint 持续优化清单
 
-**v0.7.0 双面打印重写**　[设计规范](docs/duplex-v0.7.0.md) · [双语发布说明](docs/releases/v0.7.0.md)。P0～P4、P6 和 P7 的本地无纸回归已完成，待核验 GitHub 发布产物。按最新决定搁置 [P5](#p5-断点续打与损坏纸重建) 和 T12。升级前先用旧版完成待处理任务，v1 不能续打。v2 仅支持整趟重试。
+**v0.7.0 双面打印重写**　[设计规范](docs/duplex-v0.7.0.md) · [双语发布说明](docs/releases/v0.7.0.md)。[v0.7.0 正式版](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 已发布。P0～P4、P6 和 P7 已完成，发布范围内 17 项均已验收。按最新决定搁置 [P5](#p5-断点续打与损坏纸重建) 和 T12。升级前先用旧版完成待处理任务，v1 不能续打。v2 仅支持整趟重试。
 
 ## 既有维护清单
 
@@ -15,7 +15,7 @@
 
 ## v0.7.0 双面打印专项
 
-**进度　6 个阶段通过，P7 待发布核验，P5 搁置。** 每阶段完成实现、补齐回归并取得验收证据后再勾选。记录提交、执行命令、结果、失败样例或种子和未验证范围。每阶段保留原有回归，变更旧断言时说明对应的新行为和替代测试。禁止连接实体打印机提交作业。
+**进度　7 个阶段通过，P5 搁置。** 每阶段完成实现、补齐回归并取得验收证据后再勾选。记录提交、执行命令、结果、失败样例或种子和未验证范围。每阶段保留原有回归，变更旧断言时说明对应的新行为和替代测试。禁止连接实体打印机提交作业。
 
 | 阶段 | 依赖 | 核心交付 | [发布验收编号](docs/duplex-v0.7.0.md#发布验收) |
 | --- | --- | --- | --- |
@@ -140,7 +140,7 @@
 - [x] 扩展 [虚拟队列](Tests/VirtualQueue.swift) 和 [回环接收器](Tests/virtual-queue.py)，核验实际 PDF 内容、摘要、提交属性和纠错行为。收集随机种子、失败轨迹及旧用例迁移对照。将关键矩阵接入 [CI](.github/workflows/ci.yml) 与[发布工作流](.github/workflows/release.yml)。
 - [x] 运行 `./build.sh test`、`./Tests/window-smoke.sh`、`./Tests/benchmark.sh` 及 [README 中的可用无纸检查](README.md#开发与测试)。核对本地化、Word 与 LibreOffice、模拟设备和历史回归。记录未具备条件的外部项目，不将跳过记为通过。
 - [x] **验收 T17**　逐项收齐 T01～T17 中除 T12 外的证据。原有 P0、P1、P2-1 回归均保留或有等价覆盖，错误样例能检出故障，性能阈值有实测依据，模拟器轨迹可复现。
-- [ ] **验收 T18**　更新版本、双语说明、变更日志与 v1 升级警告。核对唯一版本和同一提交，主分支 CI 通过后再触发发布构建。用 `./Tools/package.sh v0.7.0` 本地复核，下载 GitHub 草稿附件运行 `./Tools/verify-release.sh <下载目录>`。确认两包内容、SHA-256、签名、双架构、资源无误后再公开发布，复查公开附件与更新接口。不得重复发版。
+- [x] **验收 T18**　更新版本、双语说明、变更日志与 v1 升级警告。核对唯一版本和同一提交，主分支 CI 通过后再触发发布构建。用 `./Tools/package.sh v0.7.0` 本地复核，下载 GitHub 草稿附件运行 `./Tools/verify-release.sh <下载目录>`。确认两包内容、SHA-256、签名、双架构、资源无误后再公开发布，复查公开附件与更新接口。不得重复发版。
 
 ### P6 与 P7 无纸验收记录
 
@@ -159,6 +159,8 @@
 **旧用例迁移**　[Workflow](Tests/Workflow.swift)中自动边失效后静默改为单面的期望改为保留选择、拒绝旧确认、显式切换并重新限制份数。[ToolsCheck](Tests/ToolsCheck.swift)改为自动作业不携带手动纠错。[PrinterCheck](Tests/PrinterCheck.swift)保留底层未知能力的保守参数断言。回环原有短边及手动两趟断言扩展至长短边和两种手动配置。既有 P0、P1、P2-1、裁切及旋转回归均继续执行。
 
 **T18 本地检查**　<code>./Tools/package.sh v0.7.0</code> 已通过。版本 0.7.0，构建号 13。ZIP 和 DMG 的 SHA-256、隔离复制、签名、arm64 与 x86_64、双语资源、应用内容一致性及播放器排除检查均通过。
+
+**T18 GitHub 发布核验**　[发布提交 5b62bd0](https://github.com/meaqualice/TankPrint/commit/5b62bd05ca18e4f900a6ba05ac7119be0be7d7ab) 的 [main CI](https://github.com/meaqualice/TankPrint/actions/runs/50632816512) 和 [v0.7.0 标签构建](https://github.com/meaqualice/TankPrint/actions/runs/50633321292) 均通过。下载草稿后运行 `./Tools/verify-release.sh` 通过，随后公开为最新正式版。公开附件再次下载并验证，三份文件与草稿逐字节一致。[SHA-256 清单](https://github.com/meaqualice/TankPrint/releases/download/v0.7.0/SHA256SUMS.txt)与 GitHub 附件摘要相符。`./build/update-check --live` 已返回 0.7.0。此项记录在发布后补录，未改动标签。
 
 **外部检查**　[README 中的六项无纸检查](README.md#开发与测试)全部执行。Word 与 LibreOffice 各生成两页，批注正文 NOTE77 仅 Word 导出保留。只读队列和 CUPS、IPP 的单色、1200 dpi 及组合 Validate-Job 检查成功。发布前更新接口返回 v0.6.5。实体打印提交 0，实机跳白、翻纸、驱动转发、黑墨与物理分辨率、Intel 真机、全新安装及 Developer ID 签名公证未验收。
 

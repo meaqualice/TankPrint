@@ -96,7 +96,7 @@ private func checkCapabilities() {
   precondition(!explicit.merging(skipConflict).arguments(for: duplex).contains(control))
   print("PASS P2 队列显式声明可关闭跳白、未知能力、单面和设备冲突保护")
   precondition(mono.papers.count == 1 && mono.maxCopies == 15)
-  precondition(mono.duplexChoices == [0, 1, 2, 3] && mono.colorChoices == [1, 2])
+  precondition(mono.duplexChoices == [0, 1, 3] && mono.colorChoices == [1, 2])
   precondition(mono.resolutions == ["600x1200dpi"] && mono.qualityChoices == [1])
   var options = mono.adjusted(Options(color: 0, quality: 2, duplex: 4))
   precondition(options.color == 1 && options.quality == 1 && options.duplex == 0)
@@ -125,7 +125,7 @@ private func checkCapabilities() {
     sides: ["one-sided"], fromQueue: true)
   var photo = inkjet.adjusted(Options(paper: 1, medium: 3, resolution: 3))
   precondition(photo.stock == border && photo.area.size == photo.size && photo.dpi == nil)
-  precondition(photo.mediaType == "" && inkjet.duplexChoices == [0, 1, 2])
+  precondition(photo.mediaType == "" && inkjet.duplexChoices == [0, 1])
   photo.mediaType = inkjet.media[1]
   precondition(inkjet.arguments(for: photo).contains("media-type=com.hp.specialty-glossy"))
   precondition(!mono.arguments(for: photo).joined().contains("com.hp"))
@@ -133,9 +133,9 @@ private func checkCapabilities() {
     resolutions: ["600dpi", "1200dpi"],
     sides: ["one-sided", "two-sided-short-edge"], fromDevice: true)
   let merged = inkjet.merging(direct)
-  precondition(merged.resolutions == ["600dpi"] && merged.duplexChoices == [0, 1, 2])
+  precondition(merged.resolutions == ["600dpi"] && merged.duplexChoices == [0, 1])
   direct.sides.append("two-sided-long-edge")
-  precondition(mono.merging(direct).duplexChoices == [0, 1, 2, 3])
+  precondition(mono.merging(direct).duplexChoices == [0, 1, 3])
   let conflict = mono.merging(PrinterCapabilities(colors: ["color"]))
   precondition(conflict.colorChoices == [1, 2])
   precondition(
@@ -147,6 +147,6 @@ private func checkCapabilities() {
     empty.arguments(for: options) == [
       "sides=one-sided", "number-up=1", "outputorder=normal", "media=na_letter_8.5x11in",
     ])
-  precondition(empty.merging(direct).duplexChoices == [0, 1, 2, 3, 4])
+  precondition(empty.merging(direct).duplexChoices == [0, 1, 3, 4])
   print("PASS IPP 纸张、边距、纸盒、分辨率、单色、双面、跨品牌切换与能力未知回退")
 }

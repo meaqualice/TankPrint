@@ -89,13 +89,13 @@ import PDFKit
     job: Submission(queue: "Test", options: o, copies: 1, profile: caps),
     printer: printer, state: .refusing, adjustment: "", rangeError: nil)
   precondition(
-    blocked.errors.count == 2 && blocked.warnings.count == 3
+    blocked.errors.count == 2 && blocked.warnings.count == 2
       && blocked.files.first?.contains("1–4") == true)
   precondition(caps.mediaConflict(o))
   o.feed = "tray-1"
   o.mediaType = "recycled"
   precondition(!caps.mediaConflict(o))
-  print("PASS 打印前检查、PDF 和图片变更、介质冲突、校准提醒和裁切风险")
+  print("PASS 打印前检查、PDF 和图片变更、介质冲突和裁切风险")
   s.docs = [feed]
   s.o = Options(color: 0, duplex: 1)
   s.copies = 99
@@ -116,9 +116,7 @@ import PDFKit
   let defaults = UserDefaults.standard
   let previous = defaults.data(forKey: "duplexProfiles.v2")
   defer { defaults.set(previous, forKey: "duplexProfiles.v2") }
-  let profile = FeedProfile(
-    outputFaceUp: false, firstOnTop: false, blankFaceUp: true, topFirst: false, reverseFirst: false,
-    rotateSecond: true)
+  let profile = FeedProfile(rotateSecond: true)
   s.saveCalibration(profile, for: id)
   let restored = Studio(recovery: store, initialQueue: id)
   precondition(restored.calibration == profile && s.calibration == nil)
@@ -130,34 +128,20 @@ import PDFKit
   precondition(
     restored.plan.sheets == 6 && restored.plan.first.map(\.pages) == [[], [1], [], [1], [], [1]])
   precondition(restored.plan.second.allSatisfy(\.rotate))
-  restored.o.duplex = 2
-  precondition(!restored.plan.second.contains(where: \.rotate))
+  restored.applyPreset(Options(duplex: 2))
+  precondition(restored.o.duplex == 1 && restored.plan.second.allSatisfy(\.rotate))
   restored.o.duplex = 3
   precondition(restored.plan.second.isEmpty && !restored.plan.first.contains(where: \.rotate))
+  let automatic = restored.reviewSnapshot()
+  precondition(automatic.reloads == 0 && automatic.passSheets == [6])
+  precondition(automatic.position(4, second: false)?.copy == 2)
+  precondition(automatic.position(11, second: false)?.step.face.isPadding == true)
   let saved = try JSONDecoder().decode(
     Submission.self, from: JSONEncoder().encode(restored.submission))
   precondition(saved.feedProfile == profile)
-  let trial = Studio(
-    recovery: store, initialQueue: printer.id,
-    send: { job, file in
-      precondition(job.copies == 1 && job.calibrationTrial == true)
-      precondition(CGPDFDocument(file as CFURL)?.numberOfPages == 2)
-      return file.lastPathComponent == "front.pdf" ? 101 : 102
-    })
-  trial.printers = [printer]
-  trial.docs = [chart]
-  trial.copies = 7
-  trial.startTrial()
-  try await idle(trial)
-  precondition(trial.back?.request.calibrationTrial == true && trial.docs.first?.id == chart.id)
-  trial.applyJobStates([printer.id: [101: .completed]], to: Set(trial.history.map(\.id)))
-  trial.printJob(verified: true)
-  try await idle(trial)
-  precondition(
-    trial.copies == 7 && trial.showCalibration && trial.trialQueue == printer.id && store.exists)
-  trial.applyJobStates([printer.id: [102: .completed]], to: [trial.history[0].id])
-  precondition(!store.exists)
-  print("PASS 双面校准样稿、队列隔离、翻转补偿、奇数面补白与多份")
+  let exported = feed.document.dataRepresentation()!
+  precondition(PDFDocument(data: exported)?.pageCount == 4 && restored.history.isEmpty)
+  print("PASS 四页方向样稿、队列隔离、翻转补偿、奇数面补白与多份")
   let report = InkExperiment.report(printer, request) { _, _ in "successful-ok" }
   precondition(report.contains("1200dpi") && report.contains("monochrome"))
   precondition(report.contains(tr("Black ink only") + " · " + tr("Unknown")))

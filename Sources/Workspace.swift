@@ -30,7 +30,7 @@ import SwiftUI
 
 extension Studio {
   var idle: Bool {
-    !busy && importReview == nil && back == nil && !confirm && !showCalibration && !showFiles
+    !busy && importReview == nil && back == nil && !confirm && !showFiles
       && !savePreset
       && !showLargePreview && error.isEmpty && !damagedRecovery
   }
@@ -57,7 +57,7 @@ extension Studio {
   func usePreset(_ item: Preset) {
     guard item.available(on: queue), let i = presets.firstIndex(where: { $0.name == item.name })
     else { return }
-    applySettings(item.settings)
+    applyPreset(item.settings)
     presets[i].lastUsed = Date()
     tab = 0
   }

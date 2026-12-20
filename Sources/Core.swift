@@ -71,7 +71,7 @@ struct Options: Codable, Hashable {
   static var quality: [String] { [tr("Draft"), tr("Normal"), tr("High")] }
   static var duplex: [String] {
     [
-      tr("One-sided"), tr("Manual · Long edge"), tr("Manual · Short edge"),
+      tr("One-sided"), tr("Manual Duplex"), tr("Legacy manual duplex · Review settings"),
       tr("Automatic · Long edge"), tr("Automatic · Short edge"),
     ]
   }
@@ -94,7 +94,7 @@ struct Options: Codable, Hashable {
     if booklet {
       up = 2
       landscape = true
-      duplex = automatic && autoShort ? 4 : 2
+      duplex = automatic && autoShort ? 4 : 1
       fit = 0
     } else if mode == .repeatPage && up == 1 {
       up = 2
@@ -112,7 +112,7 @@ struct Options: Codable, Hashable {
         (0..<n).contains(
           [paper, medium, color, quality, duplex, fit, resolution, optimize, intent][i])
       } && Self.per.contains(up) && layout.valid
-      && (!booklet || (landscape && up == 2 && [2, 4].contains(duplex)))
+      && (!booklet || (landscape && up == 2 && [1, 2, 4].contains(duplex)))
       && (layout.mode != .repeatPage || up > 1)
   }
   var size: CGSize {
@@ -280,14 +280,15 @@ struct Face {
   }
 }
 enum Renderer {
-  static func pdf(_ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool = false) throws
-    -> Data
-  {
+  static func pdf(
+    _ docs: [Source], _ faces: [Face], _ o: Options, preview: Bool = false,
+    padding: BlankPolicy = .blank
+  ) throws -> Data {
     let result = NSMutableData()
     guard let sink = CGDataConsumer(data: result) else {
       throw Problem(tr("Could not create the print PDF."))
     }
-    try render(docs, faces, o, preview: preview, sink: sink)
+    try render(docs, faces, o, preview: preview, sink: sink, padding: padding)
     return result as Data
   }
 
@@ -339,7 +340,7 @@ enum Renderer {
           out.fill(box)
           // Only print streams opt in. A vector square stays black even for
           // binary output and is independent of content scaling or rotation.
-          if padding == .mark && !preview {
+          if padding == .mark {
             let area = o.area
             guard area.width >= 8, area.height >= 8 else {
               throw Problem(tr("Reduce spacing or margins to fit this paper."))

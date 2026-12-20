@@ -61,8 +61,26 @@ final class BackDispatch: @unchecked Sendable {
 struct PendingBack {
   let files: PrintFiles
   let frontID: UUID
-  var taskID = UUID()
+  let taskID: UUID
   let request: Submission
+  let sheets: Int
+  let blanks: Int?
+  var paused: Bool
+
+  init(files: PrintFiles, frontID: UUID, record: RecoveryStore.Record) {
+    self.files = files
+    self.frontID = frontID
+    taskID = record.taskID
+    request = record.request
+    sheets = record.pages
+    blanks = record.blanks
+    paused = record.quantityMismatch == true
+  }
+
+  func possibleBlankSkip(_ count: String) -> Bool {
+    guard let actual = Int(count), actual >= 0, let blanks, blanks > 0 else { return false }
+    return actual == sheets - blanks
+  }
 }
 
 // All these failures occur before cupsPrintFile2. They must never create
@@ -108,7 +126,6 @@ struct Submission: Codable, Equatable {
   // Snapshot the negotiated attributes for retries and the second manual pass.
   var profile: PrinterCapabilities?
   var feedProfile: FeedProfile?
-  var calibrationTrial: Bool?
   var identity: Data?
   var padding: BlankPolicy?
   var deviceCopies: Int { options.manual ? 1 : copies }
@@ -243,6 +260,7 @@ struct TrackedJob: Identifiable {
   let number: Int32
   let pass: Pass
   var detail: String?
+  var reportedSheets: Int?
   var retry: RetryData?
   var canRetry: Bool { retry != nil && (state == .aborted || state == .canceled) }
   var state = JobState.submitted
@@ -282,6 +300,9 @@ struct RecoveryStore {
     var sendingBack = false
     var backNumber: Int32?
     var conflict = false
+    // Older records have no padding metadata. Do not guess from PDF pixels.
+    var blanks: Int?
+    var quantityMismatch: Bool?
 
     func verify(_ file: URL) throws {
       guard try RecoveryStore.digest(file) == digest, pages > 0,
@@ -326,7 +347,9 @@ struct RecoveryStore {
     return Data(hash.finalize())
   }
 
-  func stage(_ files: PrintFiles, _ request: Submission, task: UUID = UUID()) throws -> Record {
+  func stage(_ files: PrintFiles, _ request: Submission, task: UUID = UUID(), blanks: Int? = nil)
+    throws -> Record
+  {
     let fm = FileManager.default
     let parent = folder.deletingLastPathComponent()
     try space.require(
@@ -343,7 +366,7 @@ struct RecoveryStore {
     }
     let record = Record(
       request: request, version: DuplexPlanner.format, taskID: task,
-      pages: first.numberOfPages, digest: try Self.digest(files.back))
+      pages: first.numberOfPages, digest: try Self.digest(files.back), blanks: blanks)
     try record.verify(saved)
     try RecoveryStore(folder: staging, space: space).save(record)
     try space.require(staging, PrintBudget.manifest)
@@ -362,6 +385,7 @@ struct RecoveryStore {
   func read() throws -> Record {
     let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: manifest))
     guard record.version == DuplexPlanner.format, record.pages > 0, record.digest.count == 32,
+      record.blanks.map({ (0..<record.pages).contains($0) }) ?? true,
       [1, 2].contains(record.request.options.duplex),
       record.backNumber.map({ $0 > 0 && !record.sendingBack }) ?? true,
       record.request.options.valid, (1...99).contains(record.request.copies),
@@ -385,6 +409,7 @@ struct RecoveryStore {
 }
 
 struct RetryData {
+  var blanks: Int?
   let request: Submission
   let files: PrintFiles
 }
@@ -424,15 +449,19 @@ extension JobState {
 struct QueueSnapshot {
   var states = [String: [Int32: JobState]]()
   var details = [UUID: String]()
+  var reportedSheets = [UUID: Int]()
   static func read(_ jobs: [TrackedJob]) -> QueueSnapshot {
     var snapshot = QueueSnapshot()
     for queue in Set(jobs.map { $0.queue }) { snapshot.states[queue] = JobState.read(queue) }
     for job in jobs {
       guard let state = snapshot.states[job.queue]?[job.number],
-        [.aborted, .stopped, .held, .canceled].contains(state)
+        job.pass == .first || job.pass == .second
+          || [.aborted, .stopped, .held, .canceled].contains(state)
       else { continue }
       var buffer = [CChar](repeating: 0, count: 1024)
-      tp_job_detail(job.number, &buffer, buffer.count)
+      var sheets: Int32 = -1
+      tp_job_detail(job.number, &buffer, buffer.count, &sheets)
+      if sheets >= 0 { snapshot.reportedSheets[job.id] = Int(sheets) }
       if buffer[0] != 0 { snapshot.details[job.id] = String(cString: buffer) }
     }
     return snapshot

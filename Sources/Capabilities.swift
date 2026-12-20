@@ -54,7 +54,7 @@ struct PrinterCapabilities: Codable, Equatable {
     ]
   }
   var duplexChoices: [Int] {
-    var choices = [0, 1, 2]
+    var choices = [0, 1]
     if sides.contains("two-sided-long-edge") { choices.append(3) }
     if sides.contains("two-sided-short-edge") { choices.append(4) }
     return choices
@@ -143,7 +143,7 @@ struct PrinterCapabilities: Codable, Equatable {
     o.dpi = resolutions.first { $0 == resolution }
     o.resolution = 0
     o.feed = sources.first { $0 == original.feed }
-    if !duplexChoices.contains(o.duplex) { o.duplex = o.booklet ? 2 : 0 }
+    if !duplexChoices.contains(o.duplex) { o.duplex = o.booklet || o.manual ? 1 : 0 }
     if !colorChoices.contains(o.color) { o.color = 1 }
     if !qualityChoices.contains(o.quality) {
       o.quality = qualityChoices.contains(1) ? 1 : qualityChoices[0]

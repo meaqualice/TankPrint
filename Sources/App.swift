@@ -27,7 +27,6 @@ import UniformTypeIdentifiers
 final class FormState: ObservableObject {
   @Published var retry: TrackedJob?
   @Published var stopping = false
-  @Published var verifyFronts: UUID?
 }
 struct StudioView: View {
   @ObservedObject var s: Studio
@@ -102,6 +101,7 @@ struct StudioView: View {
               if let job = s.backJob {
                 Text(job.queue + " · " + job.status).font(.headline)
                 jobFeedback(job)
+                if let pending = s.back { PassSummary(pending: pending, job: job) }
               }
               if s.backConflict {
                 Text(
@@ -129,26 +129,11 @@ struct StudioView: View {
                 )
                 .foregroundStyle(.orange)
               }
-              if let guide = s.back?.request.feedProfile { FeedGuide(profile: guide) }
-              if s.back?.request.calibrationTrial == true {
-                Text(
-                  tr("Keep the stack together. Note the output order, blank side and leading edge.")
-                ).font(.caption)
-              }
-              Label(
-                s.back?.request.feedProfile != nil
-                  ? tr("Wait for the first pass to finish and reload the whole stack as shown.")
-                  : tr(
-                    "Wait for the first pass to finish. Turn the stack over together and reload it with the blank side up and the top edge first."
-                  ), systemImage: "rectangle.portrait.rotate"
-              ).font(.caption)
+              if let pending = s.back { PassSummary(pending: pending, job: front) }
             }
             Spacer()
             controls(front)
-            Button(tr("Skip Second Pass")) { form.stopping = true }
-            Button(tr("Print Second Pass")) {
-              form.verifyFronts = front.id
-            }.buttonStyle(.borderedProminent).disabled(!front.state.allowsBack)
+            ReloadButton(s: s)
           } else {
             Text(s.note).foregroundStyle(.secondary).lineLimit(2)
             Spacer()
@@ -295,22 +280,6 @@ struct StudioView: View {
           + tr("Check the output first. This reprints the entire pass."))
     }
     .alert(
-      tr("Did the entire first pass print?"),
-      isPresented: Binding(
-        get: { form.verifyFronts != nil }, set: { if !$0 { form.verifyFronts = nil } }),
-      presenting: form.verifyFronts
-    ) { id in
-      Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Print Second Pass")) {
-        if s.frontJob?.id == id { s.printJob(verified: true) }
-      }
-    } message: { _ in
-      Text(
-        tr(
-          "Queue %@ · Copies %@. Check the stack and confirm the second pass has not been sent.",
-          s.back?.request.queue ?? "", s.back?.request.copies ?? 0))
-    }
-    .alert(
       tr("Discard local recovery? This does not cancel queued jobs."), isPresented: $form.stopping
     ) {
       Button(tr("Discard"), role: .destructive) {
@@ -319,11 +288,6 @@ struct StudioView: View {
       Button(tr("Go Back"), role: .cancel) {}
     }
     .sheet(isPresented: $s.confirm) { PrintReview(s: s) }
-    .sheet(isPresented: $s.showCalibration, onDismiss: { s.trialQueue = nil }) {
-      CalibrationView(
-        s: s, queue: s.trialQueue ?? s.queue, profile: s.calibration ?? FeedProfile(),
-        recording: s.trialQueue != nil)
-    }
   }
   var preview: some View {
     VStack(spacing: 12) {
@@ -566,7 +530,7 @@ struct StudioView: View {
         }.disabled(s.o.booklet)
         pick(
           tr("Sides"), \.duplex, Options.duplex,
-          choices: s.capabilities.duplexChoices.filter { !s.o.booklet || [2, 4].contains($0) }
+          choices: s.capabilities.duplexChoices.filter { !s.o.booklet || [1, 4].contains($0) }
         )
         .disabled(s.readingCapabilities)
         if s.o.automatic {
@@ -581,12 +545,7 @@ struct StudioView: View {
       Section {
         DisclosureGroup(tr("Advanced"), isExpanded: $s.advanced) {
           LayoutControls(s: s)
-          if s.o.duplex != 0 {
-            Picker(tr("Blank padding"), selection: $s.padding) {
-              Text(BlankPolicy.blank.label).tag(BlankPolicy.blank)
-              Text(BlankPolicy.mark.label).tag(BlankPolicy.mark)
-            }.disabled(s.queue.isEmpty)
-          }
+          if s.o.duplex != 0 { DuplexControls(s: s, showCorrections: s.o.manual) }
           if s.o.up == 1 {
             pick(tr("Scaling"), \.fit, [tr("Fit to page"), tr("Actual size"), tr("Fill page")])
           } else {
@@ -619,7 +578,7 @@ struct StudioView: View {
         }
         Spacer()
         Button(tr("Restore Defaults")) {
-          s.applySettings(
+          s.applyPreset(
             s.visiblePresets.first { $0.name == s.defaultName }?.settings ?? Options())
         }
       }
@@ -669,7 +628,7 @@ struct StudioView: View {
       ForEach(job.state.actions, id: \.self) { action in
         Button(action.label) { s.control(action, job.id) }
       }
-      if job.canRetry && !s.backConflict {
+      if job.canRetry && !s.backConflict && (s.back == nil || job.id == s.backJobID) {
         Button(tr("Retry")) { form.retry = job }
         if job.id != s.backJobID {
           Button(tr("Discard")) { s.forgetRetry(job.id) }
@@ -769,18 +728,7 @@ struct StudioView: View {
         }
         Section(tr("Manual Duplex")) {
           Text(s.printerTitle)
-          if let profile = s.calibration {
-            FeedGuide(profile: profile)
-            Text(
-              profile.reverseFirst
-                ? tr("Reverse the first pass") : tr("Use default first pass order"))
-            Text(
-              profile.rotateSecond
-                ? tr("Rotate the second pass by 180° for long-edge binding")
-                : tr("No extra rotation"))
-          }
-          Button(tr("Two-sheet calibration")) { s.showCalibration = true }
-            .disabled(s.printer == nil || s.readingCapabilities)
+          DuplexControls(s: s)
         }
         Section(tr("System Print Menu")) {
           Button(tr("Add TankPrint to the PDF Menu")) { s.service() }
@@ -956,6 +904,15 @@ private struct JobSection: View {
       if !owner.error.isEmpty {
         Text(owner.error).foregroundStyle(.red).textSelection(.enabled)
       }
+      if let pending = owner.back, let front = owner.frontJob, owner.backJobID == nil,
+        !owner.backConflict
+      {
+        HStack {
+          PassSummary(pending: pending, job: front)
+          Spacer()
+          ReloadButton(s: owner, center: true)
+        }
+      }
       ForEach(owner.history) { job in
         JobRow(owner: owner, job: job)
       }
@@ -975,6 +932,9 @@ private struct JobRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(job.status).textSelection(.enabled)
+      if job.id == owner.backJobID, let pending = owner.back {
+        PassSummary(pending: pending, job: job)
+      }
       Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(.secondary)
       if let detail = job.detail { Text(detail).font(.caption).textSelection(.enabled) }
       if !job.state.terminal, let issue = owner.printers.first(where: { $0.id == job.queue })?.issue

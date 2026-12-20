@@ -100,6 +100,12 @@ import Foundation
 
   func saveCalibration(_ profile: FeedProfile, for id: String) {
     guard !id.isEmpty else { return }
+    // Keep the original P1/P2 six-field records intact before rewriting the table.
+    if defaults.data(forKey: "duplexProfiles.v2.backup") == nil,
+      let original = defaults.data(forKey: "duplexProfiles.v2")
+    {
+      defaults.set(original, forKey: "duplexProfiles.v2.backup")
+    }
     calibrations[id] = profile
     defaults.set(try? JSONEncoder().encode(calibrations), forKey: "duplexProfiles.v2")
   }
@@ -111,8 +117,6 @@ import Foundation
   @Published var busy = false
   @Published var note = ""
   @Published var error = ""
-  @Published var showCalibration = false
-  @Published var trialQueue: String?
   func attempt(_ block: () throws -> Void) {
     do { try block() } catch { self.error = error.localizedDescription }
   }

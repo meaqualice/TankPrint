@@ -100,7 +100,7 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
   let file = DuplexPlanner(counts: [5], options: book)
   checkCells(try Renderer.pdf([src], file.faces, book), file.faces, book)
   let manual = PrinterCapabilities().adjusted(book)
-  precondition(manual.duplex == 2 && manual.valid)
+  precondition(manual.duplex == 1 && manual.valid)
   let sheets = DuplexPlanner(counts: [8], options: manual)
   precondition(
     sheets.first.map(\.pages) == [[3, 4], [1, 6]]

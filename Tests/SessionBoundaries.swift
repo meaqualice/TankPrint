@@ -148,6 +148,14 @@ import PDFKit
   let restored = WorkspaceSettings(defaults: defaults)
   precondition(restored.calibrations["Office"] == profile && restored.engine == .libre)
   precondition(restored.defaultName == item.name && restored.presets.last == item)
+  quick.padding = .mark
+  precondition(main.padding == .mark)
+  quick.resetDuplex()
+  precondition(main.corrections == FeedProfile() && main.padding == .blank)
+  main.corrections = profile
+  let savedProfiles = defaults.data(forKey: "duplexProfiles.v2.backup")
+  precondition(savedProfiles != nil && defaults.data(forKey: "feedProfiles") == v1)
+  print("PASS P3 双窗口独立补白、恢复默认、旧校准备份")
   print("PASS P2-1 校准、引擎、语言和预设共享，变更使旧确认失效并持久化")
 
   quick.selectPrinter("Photo")

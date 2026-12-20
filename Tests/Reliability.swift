@@ -52,7 +52,8 @@ private final class Destination {
     } catch let error as SubmissionBlock { precondition(error == reason) }
     precondition(lab.sent.count == before)
   }
-  for duplex in 0...4 {
+  precondition(request(2).options.duplex == 1)
+  for duplex in [0, 1, 3, 4] {
     let job = request(duplex)
     let changes: [(inout PrinterCapabilities) -> Void] = [
       { $0.colors = ["monochrome"] }, { $0.resolutions = ["600dpi"] }, { $0.quality = [0] },

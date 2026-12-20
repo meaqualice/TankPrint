@@ -57,19 +57,22 @@ static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
     return tp_query(dest, device, 0);
 }
 
-// Query the local scheduler only for jobs that need an explanation.
-static inline void tp_job_detail(int id, char *buffer, size_t size) {
+// Optional scheduler count. Never infer physical output from job state or impressions.
+static inline void tp_job_detail(int id, char *buffer, size_t size, int *sheets) {
+    *sheets = -1;
     char uri[128];
     snprintf(uri, sizeof uri, "ipp://localhost/jobs/%d", id);
     ipp_t *req = ippNewRequest(IPP_OP_GET_JOB_ATTRIBUTES);
     if (!req) return;
     ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "job-uri", NULL, uri);
     ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
-    const char *attrs[] = {"job-state-message", "job-state-reasons"};
-    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 2, NULL, attrs);
+    const char *attrs[] = {"job-state-message", "job-state-reasons", "job-media-sheets-completed"};
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 3, NULL, attrs);
     ipp_t *response = cupsDoRequest(NULL, req, "/jobs/");
     if (!response) return;
     if (ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST) {
+        ipp_attribute_t *count = ippFindAttribute(response, attrs[2], IPP_TAG_INTEGER);
+        if (count) *sheets = ippGetInteger(count, 0);
         for (int i = 0; i < 2; i++) {
             ipp_attribute_t *attr = ippFindAttribute(response, attrs[i], IPP_TAG_ZERO);
             const char *text = attr ? ippGetString(attr, 0, NULL) : NULL;

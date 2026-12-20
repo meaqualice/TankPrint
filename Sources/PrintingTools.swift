@@ -6,21 +6,24 @@ struct PreviewRequest: Hashable {
     let cells: [Int?]
     var pages: [Int] { cells.compactMap { $0 } }
     let layout: Layout
-    let rotate, landscape: Bool
+    let rotate, landscape, marked: Bool
     let geometry: [CGFloat]
     let color, up, fit: Int
   }
   let key: Key
   let source: Source
   let options: Options
-  init(_ source: Source, _ pages: [Int?], _ options: Options, rotate: Bool = false) {
+  init(
+    _ source: Source, _ pages: [Int?], _ options: Options, rotate: Bool = false,
+    padding: BlankPolicy = .blank
+  ) {
     self.source = source
     self.options = options
     let a = options.area
     let s = options.size
     key = Key(
       document: source.id, cells: pages, layout: options.layout, rotate: rotate,
-      landscape: options.landscape,
+      landscape: options.landscape, marked: padding == .mark,
       geometry: [s.width, s.height, a.minX, a.minY, a.width, a.height],
       color: options.color, up: options.up, fit: options.fit)
   }
@@ -49,7 +52,7 @@ actor PreviewCache {
     }
     let output = try Renderer.pdf(
       [request.source], [Face(0, cells: key.cells, rotate: key.rotate)], request.options,
-      preview: true)
+      preview: true, padding: key.marked ? .mark : .blank)
     renders += 1
     guard output.count <= budget else { return output }
     while order.count >= limit || bytes + output.count > budget {
@@ -63,24 +66,8 @@ actor PreviewCache {
 }
 
 struct FeedProfile: Codable, Equatable {
-  var outputFaceUp = true
-  var firstOnTop = false
-  var blankFaceUp = true
-  var topFirst = true
   var reverseFirst = false
   var rotateSecond = false
-  var output: String {
-    tr(
-      "%@ · %@",
-      outputFaceUp ? tr("Printed side up") : tr("Printed side down"),
-      firstOnTop ? tr("First sheet on top") : tr("Last sheet on top"))
-  }
-  var reload: String {
-    tr(
-      "%@ · %@",
-      blankFaceUp ? tr("Blank side up") : tr("Blank side down"),
-      topFirst ? tr("Top edge first") : tr("Bottom edge first"))
-  }
 }
 
 struct ReviewInputs: Equatable {
@@ -135,6 +122,30 @@ struct ReviewSnapshot {
   let inputs: ReviewInputs
   let docs: [Source]
   let plan: DuplexPlanner
+
+  var documentCount: Int { plan.layout.ranges.filter { !$0.isEmpty }.count }
+  var originalPages: Int { inputs.counts.reduce(0, +) }
+  var selectedPages: Int { plan.layout.pages.count }
+  var reloads: Int { plan.twoPass ? 1 : 0 }
+  var passSheets: [Int] { plan.twoPass ? [plan.sheets, plan.sheets] : [plan.sheets] }
+
+  // Hardware copies repeat one stream. Keep the preview lazy even for 99 copies.
+  func positions(second: Bool) -> Int {
+    (second ? plan.second : plan.first).count * inputs.job.deviceCopies
+  }
+
+  func position(_ index: Int, second: Bool) -> (
+    copy: Int, step: DuplexPlanner.Step, preview: PreviewRequest
+  )? {
+    guard (0..<positions(second: second)).contains(index) else { return nil }
+    let stream = second ? plan.second : plan.first
+    let step = stream.step(at: index % stream.count)
+    let face = step.face
+    let preview = PreviewRequest(
+      docs[face.doc], face.cells, plan.options, rotate: face.rotate,
+      padding: face.isPadding ? plan.padding : .blank)
+    return (step.id.copy + index / stream.count, step, preview)
+  }
 
   func check() -> Preflight {
     Preflight(
@@ -194,9 +205,6 @@ struct Preflight {
       if c.mediaConflict(options) {
         errors.append(tr("The printer does not list this paper, tray and media combination."))
       }
-    }
-    if plan.twoPass && job.feedProfile == nil {
-      warnings.append(tr("Manual duplex is not calibrated for this queue."))
     }
     if options.selectedPaper.margins == nil {
       warnings.append(tr("Printable margins are unknown. Check the page edges."))

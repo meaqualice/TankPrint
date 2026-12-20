@@ -111,10 +111,13 @@ import Foundation
     lastPoll = now
     await refreshJobs()
   }
-  private var checkingJobs = false
+  @Published private(set) var checkingJobs = false
   func refreshJobs(manual: Bool = false) async {
     guard !checkingJobs else { return }
-    let active = history.filter { $0.number > 0 && ($0.polling || (manual && !$0.state.terminal)) }
+    let recheck = manual && backJobID == nil && frontJob?.state == .completed ? back?.frontID : nil
+    let active = history.filter {
+      $0.number > 0 && ($0.polling || (manual && !$0.state.terminal) || $0.id == recheck)
+    }
     guard !active.isEmpty else { return }
     checkingJobs = true
     defer { checkingJobs = false }
@@ -123,16 +126,32 @@ import Foundation
     do {
       snapshot = try await BackgroundRead.run(seconds: 12) { _ in read(active) }
     } catch is CancellationError { return } catch {
+      if let recheck, recheck == back?.frontID {
+        applyMissingRefresh(recheck)
+      }
       if manual { self.error = error.localizedDescription }
       return
     }
     // A new submission may have arrived while CUPS was responding.
     let ids = Set(active.map { $0.id })
     for i in history.indices where ids.contains(history[i].id) {
-      history[i].detail = snapshot.details[history[i].id]
+      let job = history[i]
+      history[i].detail = snapshot.details[job.id]
+      history[i].reportedSheets = snapshot.reportedSheets[job.id]
+      if job.id == recheck {
+        // Never keep a stale green light after a manual refresh.
+        history[i].state = snapshot.states[job.queue]?[job.number] ?? .unknown
+      }
     }
     applyJobStates(snapshot.states, to: ids)
   }
+  private func applyMissingRefresh(_ id: UUID) {
+    if let index = history.firstIndex(where: { $0.id == id }) {
+      history[index].state = .unknown
+      history[index].reportedSheets = nil
+    }
+  }
+
   func applyJobStates(_ results: [String: [Int32: JobState]], to ids: Set<UUID>) {
 
     for i in history.indices where ids.contains(history[i].id) {
@@ -150,7 +169,7 @@ import Foundation
       }
       if alreadyStarted && front.state != .submitted {
         markConflict()
-      } else if front.state.terminal {
+      } else if front.state.terminal && back?.paused != true {
         clearRecovery()
         back = nil
         uncertainBack = false
@@ -159,7 +178,11 @@ import Foundation
       }
     }
     if backConflict { return }
-    if backJob?.state == .completed {
+    if front.state == .completed, backJobID == nil, !busy, back?.paused != true {
+      note = tr("Waiting for reload")
+    }
+    if let second = backJob, second.state == .completed {
+      note = second.queue + " · " + second.status
       if let i = history.firstIndex(where: { $0.id == front.id }) { history[i].retry = nil }
       clearRecovery()
       backJobID = nil
@@ -188,8 +211,7 @@ import Foundation
       var front = TrackedJob(queue: record.request.queue, number: record.front, pass: .first)
       if record.front == 0 { front.state = .unknown }
       history.insert(front, at: 0)
-      back = PendingBack(
-        files: files, frontID: front.id, taskID: record.taskID, request: record.request)
+      back = PendingBack(files: files, frontID: front.id, record: record)
       backConflict = record.conflict
       uncertainBack = record.sendingBack || backConflict
       if let number = record.backNumber {
@@ -286,8 +308,25 @@ import Foundation
 
   private func reportProgress(_ id: UUID, _ pass: TrackedJob.Pass, _ done: Int, _ total: Int) {
     guard case .preparing(_, let current) = phase, current == id else { return }
-    note = tr("%@ · %@ of %@", pass.label, done, total)
+    note = tr("Preparing to print…") + " " + tr("%@ · %@ of %@", pass.label, done, total)
     progress = Double(done) / Double(total)
+  }
+
+  func setQuantityMismatch(_ paused: Bool, task: UUID) {
+    guard let pending = back, pending.taskID == task, !busy, !backConflict,
+      backJobID == nil, pending.paused != paused
+    else { return }
+    // Fail closed even when a full disk prevents saving the pause.
+    if paused { back?.paused = true }
+    activity.attempt {
+      var saved = try recovery.read()
+      guard saved.taskID == task, saved.backNumber == nil, !saved.conflict else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      saved.quantityMismatch = paused
+      try recovery.save(saved)
+      if !paused { back?.paused = false }
+    }
   }
 
   func submitBack() {
@@ -336,7 +375,8 @@ import Foundation
         guard !worker.isCancelled else { throw CancellationError() }
         preparation = nil
         phase = .submitting(request.queue)
-        try await submit(RetryData(request: request, files: files), pass: pass, task: job.task)
+        try await submit(
+          RetryData(blanks: job.blanks, request: request, files: files), pass: pass, task: job.task)
       } catch is CancellationError {
         note = tr("Preparation canceled")
       } catch {
@@ -358,7 +398,9 @@ import Foundation
     try store.space.require(files.folder)
     var staged: RecoveryStore.Record?
     if pass == .first {
-      staged = try await Task.detached { try store.stage(files, request, task: task) }.value
+      staged = try await Task.detached {
+        try store.stage(files, request, task: task, blanks: data.blanks)
+      }.value
     }
     let number: Int32
     do {
@@ -376,7 +418,7 @@ import Foundation
     history.insert(job, at: 0)
     if var record = staged {
       uncertainBack = false
-      back = PendingBack(files: files, frontID: job.id, taskID: record.taskID, request: request)
+      back = PendingBack(files: files, frontID: job.id, record: record)
       record.front = number
       do { try store.save(record) } catch {
         damagedRecovery = true
@@ -387,7 +429,7 @@ import Foundation
   }
 
   private func sendBack(_ pending: PendingBack, retrying previous: UUID? = nil) {
-    guard !backConflict else { return }
+    guard !backConflict, !pending.paused, !checkingJobs else { return }
     guard frontJob?.state.allowsBack == true else {
       error = tr("Refresh the queue and check the job status.")
       return
@@ -428,6 +470,7 @@ import Foundation
       }
       guard current() else { return }
       guard original.front == frontJob?.number, !original.conflict,
+        original.quantityMismatch != true,
         original.backNumber == backJob?.number
       else {
         damagedRecovery = true
@@ -468,10 +511,6 @@ import Foundation
         }
         uncertainBack = backConflict
         note = tr("Sent to print queue") + " #\(number)"
-        if pending.request.calibrationTrial == true && !backConflict {
-          activity.trialQueue = pending.request.queue
-          activity.showCalibration = true
-        }
       } catch let block as SubmissionBlock {
         guard back?.taskID == pending.taskID, !backConflict else { return }
         do { try store.save(original) } catch {

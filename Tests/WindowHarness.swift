@@ -31,12 +31,12 @@ import SwiftUI
       try Renderer.write([source], plan.second, options, to: root.back)
       let store = RecoveryStore(folder: root.folder.appendingPathComponent("Quick"))
       var record = try store.stage(
-        root, Submission(queue: printer.id, options: options, copies: 1, profile: caps))
+        root, Submission(queue: printer.id, options: options, copies: 1, profile: caps), blanks: 0)
       record.front = 901
       try store.save(record)
       let pair = Workspace(main: session("Main"), quick: session("Quick"))
       pair.main.docs = [source]
-      pair.main.o = Options(color: 0)
+      pair.main.o = Options(color: 0, duplex: 1)
       return pair
     } catch { fatalError("Fixture: \(error)") }
   }
@@ -48,7 +48,7 @@ import SwiftUI
       do {
         try await run(pair, open: open)
         print(
-          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, close and job manager"
+          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, stale review, mismatch, close and job manager"
         )
         fflush(stdout)
         exit(0)
@@ -113,6 +113,17 @@ import SwiftUI
         owner.confirm && !other.confirm && target.attachedSheet != nil
       }
       try await Task.sleep(for: .milliseconds(250))
+      if owner === m {
+        let stale = owner.reviewSnapshot()
+        other.corrections.reverseFirst.toggle()
+        owner.printReviewed(stale)
+        guard !owner.error.isEmpty, owner.history.isEmpty, !owner.busy else {
+          throw Problem("Stale confirmation passed")
+        }
+        owner.error = ""
+        other.resetDuplex()
+        try await Task.sleep(for: .milliseconds(250))
+      }
       let escape = try key("\u{1b}", 53, false, target.attachedSheet!)
       if !target.attachedSheet!.performKeyEquivalent(with: escape) { NSApp.sendEvent(escape) }
       try await wait("Cancel \(target.title)") { !owner.confirm && target.attachedSheet == nil }
@@ -129,15 +140,35 @@ import SwiftUI
     guard q.back != nil && q.recovery.exists && m.back == nil else {
       throw Problem("Recovery owner")
     }
+    let task = q.back!.taskID
+    quick.performClose(nil)
+    try await wait("close pending document") { !quick.isVisible }
+    open("jobs")
+    try await wait("job center with pending first pass") { window("Print Jobs") != nil }
+    let center = window("Print Jobs")!
+    q.reloadWindow = .center
+    try await wait("reload guide in job center") { center.attachedSheet != nil }
+    q.jobs.setQuantityMismatch(true, task: task)
+    await q.refreshJobs(manual: true)
+    q.continueSecondPass(task: task, manuallyVerified: true)
+    guard !q.busy, !quick.isVisible, q.back?.paused == true, q.recovery.exists else {
+      throw Problem("Sheet mismatch did not pause")
+    }
+    q.jobs.setQuantityMismatch(false, task: task)
+    q.reloadWindow = nil
+    try await wait("return without submission") { center.attachedSheet == nil }
     q.discardBack()
+    center.performClose(nil)
     // Deliver the same URL callback as Launch Services on the main thread.
     // This test app never registers itself as a PDF handler.
     NSApp.delegate?.application?(NSApp, open: [root.front])
     try await wait("open document") { q.total == 2 && m.total == 4 && q.idle }
     try await checkPrint(main, m, q)
-    try await checkPrint(quick, q, m)
-    quick.performClose(nil)
-    try await wait("close quick") { !quick.isVisible }
+    try await wait("reopen quick") { window("Quick Print") != nil }
+    let reopened = window("Quick Print")!
+    try await checkPrint(reopened, q, m)
+    reopened.performClose(nil)
+    try await wait("close quick") { !reopened.isVisible }
     open("jobs")
     try await wait("job manager") { window("Print Jobs") != nil }
     guard q.history.first?.number == 901, m.history.isEmpty, !q.recovery.exists else {

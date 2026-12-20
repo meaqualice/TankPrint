@@ -208,7 +208,8 @@ private final class FakeQueue {
       studio.o.duplex == 0 && studio.o.color == 1 && studio.copies == 1
         && !studio.adjustment.isEmpty)
     precondition(studio.submission.arguments.contains("sides=one-sided"))
-    studio.applySettings(Options(duplex: 2, up: 2))
+    studio.applyPreset(Options(duplex: 2, up: 2))
+    precondition(studio.o.duplex == 1 && studio.legacyMode && !studio.adjustment.isEmpty)
     precondition(
       studio.plan.second.count == 3 && studio.submission.arguments.contains("sides=one-sided"))
   }

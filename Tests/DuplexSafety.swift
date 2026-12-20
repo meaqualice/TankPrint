@@ -95,7 +95,7 @@ private final class PaperlessQueue {
   b.printJob()
   precondition(!b.busy && !b.error.isEmpty)
   try await idle(a)
-  b.startTrial()
+  b.printJob()
   precondition(!b.busy)
   b.retry(failed.id)
   precondition(!b.busy)
@@ -140,7 +140,90 @@ private final class PaperlessQueue {
   first.printJob(verified: true)
   try await idle(first)
   update(first, .completed, first.history[0])
-  print("PASS P0-2 双窗口准备、试印、重试、翻纸和背面在途互斥，异队列及双记录恢复")
+  print("PASS P0-2 双窗口准备、单面、重试、翻纸和背面在途互斥，异队列及双记录恢复")
+
+  // A known physical stack can differ from both the plan and scheduler counts.
+  let batch = session("batch")
+  func sample(_ pages: Int) -> Source {
+    let document = PDFDocument()
+    for i in 0..<pages {
+      document.insert(source.document.page(at: i % 4)!.copy() as! PDFPage, at: i)
+    }
+    return Source(document, name: "\(pages).pdf")
+  }
+  batch.docs = [sample(8), sample(9)]
+  batch.copies = 3
+  batch.o.landscape = true
+  let review = batch.reviewSnapshot()
+  precondition(
+    review.documentCount == 2 && review.originalPages == 17 && review.selectedPages == 17)
+  precondition(review.passSheets == [27, 27] && review.reloads == 1 && review.plan.blanks == 3)
+  for i in 0..<27 {
+    let first = review.position(i, second: false)!
+    let second = review.position(i, second: true)!
+    precondition(first.copy == 3 - i / 9 && first.step.id == second.step.id)
+    precondition(first.step.face.isPadding == (i % 9 == 0))
+    precondition(second.step.face.pages == [i % 9 < 5 ? 8 - (i % 9) * 2 : 16 - (i % 9) * 2])
+    precondition(second.preview.key.document == batch.docs[i % 9 < 5 ? 1 : 0].id)
+  }
+  precondition(review.position(27, second: true) == nil)
+  let sent = fake.files.count
+  batch.printReviewed(review)
+  try await idle(batch)
+  let task = review.plan.task
+  let pending = batch.back!
+  precondition(pending.sheets == 27 && pending.blanks == 3 && pending.taskID == task)
+  precondition(pending.possibleBlankSkip("24") && !pending.possibleBlankSkip("25"))
+  precondition(!pending.possibleBlankSkip("") && !pending.possibleBlankSkip("-1"))
+  update(batch, .completed, batch.frontJob!)
+  batch.jobs.setQuantityMismatch(true, task: task)
+  batch.printJob(verified: true)
+  precondition(!batch.busy && fake.files.count == sent + 1)
+  let resumed = Studio(
+    recovery: batch.recovery, initialQueue: id,
+    readJobs: { jobs in
+      precondition(jobs.count == 1)
+      return QueueSnapshot(
+        states: [id: [jobs[0].number: .completed]], reportedSheets: [jobs[0].id: 27])
+    }, send: fake.send)
+  await resumed.refreshJobs(manual: true)
+  precondition(resumed.back?.paused == true && resumed.frontJob?.reportedSheets == 27)
+  precondition(resumed.back?.request.options.reloadDirection == .left && resumed.back?.blanks == 3)
+  resumed.jobs.setQuantityMismatch(false, task: UUID())
+  resumed.continueSecondPass(task: task, manuallyVerified: true)
+  precondition(resumed.back?.paused == true && !resumed.busy)
+  resumed.jobs.setQuantityMismatch(false, task: task)
+  resumed.continueSecondPass(task: UUID(), manuallyVerified: true)
+  precondition(!resumed.busy && fake.files.count == sent + 1)
+  resumed.continueSecondPass(task: task, manuallyVerified: false)
+  resumed.continueSecondPass(task: task, manuallyVerified: false)
+  try await idle(resumed)
+  precondition(fake.files.count == sent + 2 && resumed.backJob != nil)
+  update(resumed, .completed, resumed.backJob!)
+  precondition(!resumed.recovery.exists && resumed.back == nil)
+  let single = session("single")
+  single.docs = [sample(1), sample(1)]
+  single.copies = 3
+  let flat = single.reviewSnapshot()
+  precondition(flat.passSheets == [6] && flat.reloads == 0 && flat.positions(second: true) == 0)
+  single.printReviewed(flat)
+  try await idle(single)
+  precondition(single.back == nil && single.history.count == 1 && !single.recovery.exists)
+  let stopped = session("stopped")
+  stopped.printJob()
+  try await idle(stopped)
+  let paused = stopped.back!
+  update(stopped, .completed, stopped.frontJob!)
+  stopped.jobs.setQuantityMismatch(true, task: paused.taskID)
+  await stopped.refreshJobs(manual: true)
+  precondition(stopped.frontJob?.state == .unknown && stopped.back?.paused == true)
+  stopped.jobs.setQuantityMismatch(false, task: paused.taskID)
+  stopped.continueSecondPass(task: paused.taskID, manuallyVerified: false)
+  precondition(!stopped.busy)
+  stopped.jobs.setQuantityMismatch(true, task: paused.taskID)
+  stopped.discardBack()
+  precondition(stopped.back == nil && !stopped.recovery.exists && fake.files.count == sent + 4)
+  print("PASS P3 冻结逐面预览、27 张三份一次翻纸、全空单趟、数量异常暂停恢复与放弃")
 
   let defaults = UserDefaults.standard
   let previous = defaults.data(forKey: "duplexProfiles.v2")
@@ -260,10 +343,10 @@ private final class PaperlessQueue {
     return Array(UnsafeBufferPointer(start: buffer, count: w * h))
   }
   for landscape in [false, true] {
-    for edge in [1, 2] {
+    for reversed in [false, true] {
       for compensation in [false, true] {
-        for booklet in [false, true] where !booklet || (landscape && edge == 2) {
-          var o = Options(color: 0, duplex: edge, landscape: landscape)
+        for booklet in [false, true] where !booklet || landscape {
+          var o = Options(color: 0, duplex: 1, landscape: landscape)
           if booklet { o.setMode(.booklet, autoShort: false) }
           o.stock = Paper(
             id: "offset", width: 21000, height: 29700,
@@ -282,11 +365,12 @@ private final class PaperlessQueue {
           c.closePDF()
           s.docs = [Source(PDFDocument(data: data as Data)!)]
           s.saveCalibration(
-            FeedProfile(reverseFirst: false, rotateSecond: compensation), for: s.queue)
+            FeedProfile(reverseFirst: reversed, rotateSecond: compensation), for: s.queue)
           s.o = o
           s.index = 0
           let front = s.plan.second.last!
-          precondition(front.rotate == ((edge == 2 && !booklet) != compensation))
+          precondition(front.rotate == compensation && s.plan.reverseFirst == reversed)
+          precondition(o.reloadDirection == (booklet ? .bookletLeft : landscape ? .left : .top))
           precondition(!s.plan.first.contains(where: \.rotate))
           precondition(!Renderer.mayClip(s.docs[0], front, o))
           let reading = s.plan.faces[0]
@@ -299,5 +383,5 @@ private final class PaperlessQueue {
       }
     }
   }
-  print("PASS P0-5 非对称四边距逐像素核对，纵横向、长短边、校准、小册子与预览")
+  print("PASS P0-5 非对称四边距逐像素核对，纵横向、四种纸路纠错、小册子与预览")
 }

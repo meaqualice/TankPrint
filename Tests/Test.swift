@@ -16,8 +16,8 @@ import PDFKit
     let src = Source(PDFDocument(data: data as Data)!)
     for landscape in [false, true] {
       for n in Options.per {
-        let o = Options(color: 0, duplex: 2, up: n, landscape: landscape)
-        let p = DuplexPlanner(counts: [33], options: o)
+        let o = Options(color: 0, duplex: 1, up: n, landscape: landscape)
+        let p = DuplexPlanner(counts: [33], options: o, rotateSecond: true)
         precondition(p.faces.flatMap { $0.pages } == Array(0..<33))
         precondition(p.first.count == (33 + 2 * n - 1) / (2 * n))
         precondition(

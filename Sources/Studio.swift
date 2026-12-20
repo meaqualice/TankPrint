@@ -52,7 +52,7 @@ import UniformTypeIdentifiers
     }
     settings.$language.dropFirst().sink { [weak self] _ in self?.note = "" }.store(
       in: &observations)
-    o = visiblePresets.first { $0.name == defaultName }?.settings ?? Options()
+    o = reviewedMode(visiblePresets.first { $0.name == defaultName }?.settings ?? Options())
   }
 
   // Keep existing bindings stable without mirroring published state.
@@ -84,14 +84,6 @@ import UniformTypeIdentifiers
     get { activity.error }
     set { activity.error = newValue }
   }
-  var showCalibration: Bool {
-    get { activity.showCalibration }
-    set { activity.showCalibration = newValue }
-  }
-  var trialQueue: String? {
-    get { activity.trialQueue }
-    set { activity.trialQueue = newValue }
-  }
   var printers: [Printer] {
     get { device.printers }
     set { device.printers = newValue }
@@ -101,7 +93,13 @@ import UniformTypeIdentifiers
     set { device.deviceState = newValue }
   }
   var adjustment: String {
-    get { device.adjustment }
+    get {
+      guard legacyMode && o.manual else { return device.adjustment }
+      return [
+        device.adjustment, tr("This preset used manual short edge. Review direction and rotation."),
+      ]
+      .filter { !$0.isEmpty }.joined(separator: " ")
+    }
     set { device.adjustment = newValue }
   }
   var queue: String { device.queue }
@@ -237,7 +235,30 @@ import UniformTypeIdentifiers
       do { latestRelease = try await Updates.latest() } catch { updateFailed = true }
     }
   }
-  func applySettings(_ settings: Options) { o = device.adjusted(settings) }
+  @Published private(set) var legacyMode = false
+  private func reviewedMode(_ settings: Options) -> Options {
+    var value = settings
+    if value.duplex == 2 {
+      value.duplex = 1
+      legacyMode = true
+    }
+    return value
+  }
+  func applySettings(_ settings: Options) {
+    o = device.adjusted(reviewedMode(settings))
+  }
+  func applyPreset(_ settings: Options) {
+    legacyMode = false
+    applySettings(settings)
+  }
+  var corrections: FeedProfile {
+    get { calibration ?? FeedProfile() }
+    set { saveCalibration(newValue, for: queue) }
+  }
+  func resetDuplex() {
+    corrections = FeedProfile()
+    padding = .blank
+  }
   func installCapabilities(_ profile: PrinterCapabilities) {
     device.installCapabilities(profile)
     applySettings(o)
@@ -266,7 +287,6 @@ import UniformTypeIdentifiers
   }
   func cancelRefresh() { device.cancelRefresh() }
   func refreshPrinters(automatic: Bool = false, seconds: Double = 12) {
-    guard !automatic || !showCalibration else { return }
     device.refresh(
       automatic: automatic, seconds: seconds,
       canAdjust: { [weak self] in
@@ -277,22 +297,14 @@ import UniformTypeIdentifiers
   @Published var showFiles = false
   @Published var savePreset = false
   @Published var confirm = false
-  func startTrial() {
-    guard !busy, back == nil, printer?.available == true, deviceState != .refusing,
-      !damagedRecovery, !readingCapabilities, !confirm
+  enum ReloadWindow { case document, center }
+  @Published var reloadWindow: ReloadWindow?
+
+  func continueSecondPass(task: UUID, manuallyVerified: Bool) {
+    guard let pending = back, task == pending.taskID, !pending.paused,
+      manuallyVerified || (!uncertainBack && frontJob?.state == .completed)
     else { return }
-    attempt {
-      let sample = try TestCharts.make(calibration: true)
-      var options = capabilities.adjusted(Options(duplex: 1))
-      options.stock = o.selectedPaper
-      options.feed = o.feed
-      options.mediaType = o.mediaType
-      let job = DuplexPlanner(counts: [4], options: options, documents: [sample.id])
-      let request = Submission(
-        queue: queue, options: options, copies: 1, profile: capabilities, calibrationTrial: true,
-        identity: printer?.identity)
-      jobs.prepare(job, request, [sample])
-    }
+    printJob(verified: true)
   }
   func loadChart() {
     guard !busy, !confirm, back == nil else { return }
@@ -349,6 +361,7 @@ import UniformTypeIdentifiers
       error = tr("The print plan changed. Review it again before printing.")
       return
     }
+    legacyMode = false
     jobs.prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
   }
 
@@ -420,7 +433,7 @@ import UniformTypeIdentifiers
   }
 
   func load(_ urls: [URL], external: Bool = false) {
-    guard !busy, back == nil, !confirm, !showCalibration, importReview == nil else {
+    guard !busy, back == nil, !confirm, importReview == nil else {
       error = tr("Finish the current print job first.")
       return
     }

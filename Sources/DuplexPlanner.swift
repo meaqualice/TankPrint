@@ -164,9 +164,8 @@ struct DuplexPlanner {
       plan.options.manual && !(plan.twoPass && pass == .first && plan.reverseFirst)
     }
     var rotated: Bool {
-      // Retain the short-edge mode until the manual controls are consolidated.
-      let shortEdge = plan.options.duplex == 2 && !plan.options.booklet
-      return pass == .second && plan.twoPass && shortEdge != plan.rotateSecond
+      return pass == .second && plan.twoPass
+        && plan.options.reloadDirection.rotateSecond(compensation: plan.rotateSecond)
     }
     func step(at index: Int) -> Step {
       precondition(indices.contains(index))
@@ -281,5 +280,23 @@ extension Renderer {
     try statistics?.observeFiles?()
     try space.require(folder)
     complete = true
+  }
+}
+
+// Feed the same physical edge on both passes. The PDF already uses the
+// landscape media box, so left-edge feed needs no additional half turn.
+enum ReloadDirection {
+  case top, left, bookletLeft
+
+  func rotateSecond(compensation: Bool) -> Bool {
+    switch self {
+    case .top, .left, .bookletLeft: return compensation
+    }
+  }
+}
+
+extension Options {
+  var reloadDirection: ReloadDirection {
+    booklet ? .bookletLeft : (landscape ? .left : .top)
   }
 }

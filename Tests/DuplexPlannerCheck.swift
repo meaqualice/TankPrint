@@ -147,6 +147,21 @@ private func checkPDFs() throws {
           valid: index == config)
       }
     }
+    for orientation in [ReloadDirection.top, .left, .bookletLeft] {
+      var options = manual
+      options.landscape = orientation != .top
+      if orientation == .bookletLeft { options.setMode(.booklet, autoShort: false) }
+      precondition(options.reloadDirection == orientation)
+      let reference = fixtures().first { $0.input.name == "booklet8" }!
+      let expected = orientation == .bookletLeft ? reference.expected : originals([8], copies: 1)
+      for (index, device) in [Path.Device.a, .b, .c, .d].enumerated() {
+        let plan = DuplexPlanner(
+          counts: [8], options: options, reverseFirst: index & 1 == 1,
+          rotateSecond: index & 2 == 2)
+        verify(plan, device, "feed \(orientation) device \(index)", expected)
+      }
+    }
+    print("PASS P3 portrait top, landscape left and booklet left across paper paths A–D")
     let expanded = DuplexPlanner(counts: [32], options: manual, copies: 99)
     verify(expanded, .f, "99 sets without driver collation", originals([32], copies: 99))
     precondition(expanded.first.count == 1584 && expanded.second.count == 1584)

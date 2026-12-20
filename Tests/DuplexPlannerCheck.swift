@@ -27,8 +27,11 @@ private func verify(
 ) {
   let first = stream(plan.first)
   let second = plan.twoPass ? stream(plan.second) : nil
-  let input = Path.Input(
+  var input = Path.Input(
     name: name, device: device, stock: expected.count, first: first, second: second)
+  // Compare the indicated reload edge against the original media orientation.
+  input.mediaEdge = plan.options.landscape ? .left : .head
+  input.reload.edge = plan.options.reloadDirection == .top ? .head : .left
   let result = Path.run(input, tracing: false)
   let difference = inspect(result, expected: expected, readingFlip: .leftRight)
   guard plan.sheets == expected.count, plan.first.count == expected.count,

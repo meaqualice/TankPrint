@@ -105,12 +105,14 @@ enum PaperPath {
     var second: Job?
     var reload = Reload()
     var fault: Fault? = nil
+    var mediaEdge: Edge = .head
+    var resumeAfterPause = false
   }
 
   struct Event: Codable {
     enum Action: String, Codable {
       case pick, printFace, deposit, flipStack, reload, skip, lose, duplicate
-      case stopped, emptyFeeder, overprint
+      case stopped, resumed, emptyFeeder, overprint
     }
     let action: Action
     let pass: Int
@@ -118,6 +120,7 @@ enum PaperPath {
     let sheet: Sheet?
     let remaining: Int
     let stacked: Int
+    let feeder, tray: [Sheet]?
   }
 
   struct Result: Codable {
@@ -141,7 +144,8 @@ enum PaperPath {
       guard tracing || stop else { return }
       let event = Event(
         action: action, pass: pass, position: position, sheet: sheet,
-        remaining: feeder.count, stacked: tray.count)
+        remaining: feeder.count, stacked: tray.count,
+        feeder: tracing ? Array(feeder) : nil, tray: tracing ? stack() : nil)
       if tracing { result.events.append(event) }
       if stop { result.stopped = event }
     }
@@ -155,8 +159,10 @@ enum PaperPath {
         let fault = input.fault
         let action = fault?.pass == pass && fault?.position == position ? fault?.kind : nil
         if action == .stopBefore {
-          record(.stopped, device.pickup == .top ? feeder.first : feeder.last, stop: true)
-          return
+          let next = device.pickup == .top ? feeder.first : feeder.last
+          record(.stopped, next, stop: !input.resumeAfterPause)
+          guard input.resumeAfterPause else { return }
+          record(.resumed, next)
         }
         var face = job.faces[collated ? i % job.faces.count : i / job.hardwareCopies]
         if job.hardwareCopies > 1 {
@@ -202,12 +208,13 @@ enum PaperPath {
       // The operator takes just the first output stack; unused fresh stock
       // is set aside. Turning a stack changes order, side AND edge coordinates.
       if input.reload.flip != .none { batch.reverse() }
-      record(.flipStack)
       for i in batch.indices {
         batch[i].turn(input.reload.flip)
-        batch[i].head = (batch[i].head + input.reload.edge.rawValue) % 360
+        batch[i].head =
+          (batch[i].head + input.reload.edge.rawValue - input.mediaEdge.rawValue + 360) % 360
       }
       feeder = batch[...]
+      record(.flipStack)
       for sheet in feeder { record(.reload, sheet) }
       feed(second)
     }

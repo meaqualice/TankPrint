@@ -124,7 +124,7 @@ struct QueueDiagnostics: Sendable {
     guard !readingCapabilities else {
       return settings
     }
-    let adjusted = capabilities.adjusted(settings)
+    let adjusted = capabilities.draft(settings)
     let changed =
       ((settings.stock != nil || settings.paper != 0)
         && settings.selectedPaper.id != adjusted.selectedPaper.id)

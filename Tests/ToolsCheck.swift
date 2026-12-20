@@ -138,7 +138,8 @@ import PDFKit
   precondition(automatic.position(11, second: false)?.step.face.isPadding == true)
   let saved = try JSONDecoder().decode(
     Submission.self, from: JSONEncoder().encode(restored.submission))
-  precondition(saved.feedProfile == profile)
+  precondition(
+    saved.feedProfile == nil && !restored.plan.rotateSecond && !restored.plan.reverseFirst)
   let exported = feed.document.dataRepresentation()!
   precondition(PDFDocument(data: exported)?.pageCount == 4 && restored.history.isEmpty)
   print("PASS 四页方向样稿、队列隔离、翻转补偿、奇数面补白与多份")

@@ -39,35 +39,39 @@ private func checkCells(_ data: Data, _ faces: [Face], _ o: Options) {
   let temp = try PrintFiles()
   defer { withExtendedLifetime(temp) {} }
   let src = try mixedOriginals()
-  for n in [6, 9, 12, 25] {
-    for column in [false, true] {
-      var o = Options(color: 0, up: n, landscape: column)
-      o.layout = Layout(columnFirst: column, border: true, gap: 3, margin: 5)
-      let plan = DuplexPlanner(counts: [26], options: o)
-      let slots = o.slots
-      let gap = 3.0 * 72 / 25.4
-      precondition(slots.count == n && o.fitsGrid && plan.faces.last!.pages.count < n)
-      precondition(abs(slots[0].minX - o.area.minX - 5 * 72 / 25.4) < 0.01)
-      if column {
-        precondition(abs(slots[0].minY - slots[1].maxY - gap) < 0.01)
-      } else {
-        precondition(abs(slots[1].minX - slots[0].maxX - gap) < 0.01)
+  for n in Options.per {
+    for landscape in [false, true] {
+      for column in [false, true] {
+        var o = Options(color: 0, up: n, landscape: landscape)
+        o.layout = Layout(columnFirst: column, border: true, gap: 3, margin: 5)
+        let plan = DuplexPlanner(counts: [26], options: o)
+        let slots = o.slots
+        let gap = 3.0 * 72 / 25.4
+        precondition(slots.count == n && o.fitsGrid && plan.faces.last!.pages.count == 25 % n + 1)
+        precondition(abs(slots[0].minX - o.area.minX - 5 * 72 / 25.4) < 0.01)
+        if n == 1 {
+          precondition(o.grid.columns == 1 && o.grid.rows == 1)
+        } else if column && o.grid.rows > 1 || o.grid.columns == 1 {
+          precondition(abs(slots[0].minY - slots[1].maxY - gap) < 0.01)
+        } else {
+          precondition(abs(slots[1].minX - slots[0].maxX - gap) < 0.01)
+        }
+        for i in slots.indices {
+          precondition(o.area.contains(slots[i]))
+          for j in 0..<i { precondition(!slots[i].intersects(slots[j])) }
+        }
+        checkCells(try Renderer.pdf([src], plan.faces, o, preview: true), plan.faces, o)
+        try Renderer.write([src], plan.faces, o, to: temp.front)
+        checkCells(try Data(contentsOf: temp.front), plan.faces, o)
+        try Renderer.write([src], plan.first, o, to: temp.back)
+        checkCells(try Data(contentsOf: temp.back), plan.faces, o)
+        var changed = o
+        changed.layout.border = false
+        precondition(PreviewRequest(src, [0], changed) != PreviewRequest(src, [0], o))
       }
-      for i in slots.indices {
-        precondition(o.area.contains(slots[i]))
-        for j in 0..<i { precondition(!slots[i].intersects(slots[j])) }
-      }
-      checkCells(try Renderer.pdf([src], plan.faces, o, preview: true), plan.faces, o)
-      try Renderer.write([src], plan.faces, o, to: temp.front)
-      checkCells(try Data(contentsOf: temp.front), plan.faces, o)
-      try Renderer.write([src], plan.first, o, to: temp.back)
-      checkCells(try Data(contentsOf: temp.back), plan.faces, o)
-      var changed = o
-      changed.layout.border = false
-      precondition(PreviewRequest(src, [0], changed) != PreviewRequest(src, [0], o))
     }
   }
-  print("PASS 6/9/12/25 合一、混合方向、末面、行列优先、间距与边距，预览/导出/打印逐格一致")
+  print("PASS 1/2/4/6/8/9/12/16/25 合一、混合方向、末面、行列优先、间距与边距，预览/导出/打印逐格一致")
   var repeatOptions = Options(color: 0, up: 6)
   repeatOptions.setMode(.repeatPage, autoShort: false)
   let repeatPlan = DuplexPlanner(counts: [27], options: repeatOptions, selection: IndexSet([0, 9]))

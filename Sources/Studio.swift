@@ -269,14 +269,21 @@ import UniformTypeIdentifiers
   }
   var submission: Submission {
     Submission(
-      queue: queue, options: o, copies: copies, profile: capabilities, feedProfile: calibration,
+      queue: queue, options: o, copies: copies, profile: capabilities,
+      feedProfile: o.manual ? calibration : nil,
       identity: printer?.identity, padding: o.duplex != 0 && padding == .mark ? .mark : nil)
   }
-  var copyLimit: Int { o.manual ? 99 : capabilities.maxCopies }
+  var duplexChoices: [Int] {
+    capabilities.duplexChoices.filter { !o.booklet || [1, 4].contains($0) }
+  }
+  var requiresDuplexChoice: Bool {
+    !readingCapabilities && o.automatic && !duplexChoices.contains(o.duplex)
+  }
+  var copyLimit: Int { o.manual || requiresDuplexChoice ? 99 : capabilities.maxCopies }
   var canSubmit: Bool {
     importReview == nil && !damagedRecovery && !readingCapabilities && canPrint
       && printer?.available == true
-      && deviceState != .refusing && capabilities.duplexChoices.contains(o.duplex)
+      && deviceState != .refusing && duplexChoices.contains(o.duplex)
       && (1...copyLimit).contains(copies)
   }
   func selectPrinter(_ id: String) {
@@ -366,10 +373,10 @@ import UniformTypeIdentifiers
   }
 
   var selection: String {
-    if let recent = recentPresets.first(where: { capabilities.adjusted($0.settings) == o }) {
+    if let recent = recentPresets.first(where: { capabilities.draft($0.settings) == o }) {
       return recent.name
     }
-    return visiblePresets.first { capabilities.adjusted($0.settings) == o }?.name ?? ""
+    return visiblePresets.first { capabilities.draft($0.settings) == o }?.name ?? ""
   }
   func attempt(_ block: () throws -> Void) {
     activity.attempt(block)

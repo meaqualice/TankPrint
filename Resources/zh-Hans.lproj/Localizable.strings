@@ -400,3 +400,5 @@
 "Legacy job. Check the paper and system queue. Only local removal is available." = "旧版任务无法续打。请核对纸叠和系统队列，只能手动移除本地记录。";
 "Cannot verify the saved job. Check the paper and system queue before discarding." = "无法校验保存的任务。放弃前请核对纸叠和系统队列。";
 "The saved queue or job identity conflicts with current status. Check both passes and the paper." = "原队列或作业身份与当前状态冲突。请核对两趟作业和实际出纸。";
+"Automatic duplex unavailable" = "所选自动双面方式不可用";
+"This printer does not support %@. Choose another mode before printing." = "这台打印机不支持“%@”。请重新选择打印方式后再打印。";

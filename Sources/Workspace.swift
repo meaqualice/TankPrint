@@ -81,7 +81,7 @@ extension Studio {
 
   func changeMode(_ mode: Layout.Mode) {
     var next = o
-    next.setMode(mode, autoShort: capabilities.duplexChoices.contains(4))
+    next.setMode(mode, autoShort: true)
     o = next
   }
   func handlePreviewKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags, editing: Bool) -> Bool {

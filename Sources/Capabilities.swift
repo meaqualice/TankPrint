@@ -120,6 +120,14 @@ struct PrinterCapabilities: Codable, Equatable {
     return result
   }
 
+  // Preserve an unavailable automatic edge in the editable draft until the
+  // operator chooses a replacement. Device argument defaults stay conservative.
+  func draft(_ original: Options) -> Options {
+    var result = adjusted(original)
+    if original.automatic { result.duplex = original.duplex }
+    return result
+  }
+
   func adjusted(_ original: Options) -> Options {
     var o = original
     let wanted = o.selectedPaper

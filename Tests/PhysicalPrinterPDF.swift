@@ -54,31 +54,40 @@ enum PhysicalPrinterPDF {
       let document = CGPDFDocument(provider), document.numberOfPages > 0
     else { throw Failure.invalidPDF }
     return try (1...document.numberOfPages).map { index in
-      guard let page = document.page(at: index),
-        let image = CGContext(
-          data: nil, width: 240, height: 320, bitsPerComponent: 8,
-          bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+      guard let page = document.page(at: index), let label = try decode(page, transform: transform)
       else { throw Failure.invalidPDF }
-      image.concatenate(transform)
-      image.drawPDFPage(page)
-      guard let pixels = image.data?.assumingMemoryBound(to: UInt8.self) else {
-        throw Failure.invalidPDF
-      }
-      func black(_ x: Int, _ y: Int) -> Bool {
-        pixels[(319 - y) * 240 + x] < 128
-      }
-      for (x, y, count) in [(18, 300, 1), (198, 300, 2), (198, 20, 3), (18, 20, 4)] {
-        for i in 0..<4 where black(x + 8 * i, y) != (i < count) { throw Failure.badCorners }
-      }
-      guard black(120, 225), black(120, 280), black(105, 260), !black(105, 225)
-      else { throw Failure.badArrow }
-      var code = 0
-      for y in [172, 144, 116] {
-        for x in stride(from: 36, through: 204, by: 24) {
-          code = code << 1 | (black(x, y) ? 1 : 0)
-        }
-      }
-      return Label(document: code >> 16, page: code & 0xffff)
+      return label
     }
+  }
+
+  static func decode(_ page: CGPDFPage, transform: CGAffineTransform) throws -> Label? {
+    guard
+      let image = CGContext(
+        data: nil, width: 240, height: 320, bitsPerComponent: 8,
+        bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+    else { throw Failure.invalidPDF }
+    image.setFillColor(gray: 1, alpha: 1)
+    image.fill(CGRect(x: 0, y: 0, width: 240, height: 320))
+    image.concatenate(transform)
+    image.drawPDFPage(page)
+    guard let pixels = image.data?.assumingMemoryBound(to: UInt8.self) else {
+      throw Failure.invalidPDF
+    }
+    if UnsafeBufferPointer(start: pixels, count: 240 * 320).allSatisfy({ $0 == 255 }) { return nil }
+    func black(_ x: Int, _ y: Int) -> Bool {
+      pixels[(319 - y) * 240 + x] < 128
+    }
+    for (x, y, count) in [(18, 300, 1), (198, 300, 2), (198, 20, 3), (18, 20, 4)] {
+      for i in 0..<4 where black(x + 8 * i, y) != (i < count) { throw Failure.badCorners }
+    }
+    guard black(120, 225), black(120, 280), black(105, 260), !black(105, 225)
+    else { throw Failure.badArrow }
+    var code = 0
+    for y in [172, 144, 116] {
+      for x in stride(from: 36, through: 204, by: 24) {
+        code = code << 1 | (black(x, y) ? 1 : 0)
+      }
+    }
+    return Label(document: code >> 16, page: code & 0xffff)
   }
 }

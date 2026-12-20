@@ -32,6 +32,7 @@ struct StudioView: View {
   @ObservedObject var s: Studio
   let workspace: Workspace
   @Environment(\.openWindow) private var openWindow
+  @State private var resolveDuplex = false
   @StateObject private var form = FormState()
   @StateObject private var optionsReport = QueueReport()
   var nav: [String] {
@@ -148,7 +149,7 @@ struct StudioView: View {
               }
               Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
               Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
-                s.docs.isEmpty || s.readingCapabilities)
+                s.docs.isEmpty || s.readingCapabilities || s.requiresDuplexChoice)
             }
           }
         }.disabled(s.busy).padding(14)
@@ -266,6 +267,20 @@ struct StudioView: View {
       Button(tr("OK")) { s.error = "" }
     } message: {
       Text(s.error)
+    }
+    .onChange(of: s.requiresDuplexChoice, initial: true) { _, required in
+      if required { s.confirm = false }
+      resolveDuplex = required
+    }
+    .alert(tr("Automatic duplex unavailable"), isPresented: $resolveDuplex) {
+      Button(tr("Manual Duplex")) { s.o.duplex = 1 }
+      if !s.o.booklet { Button(tr("One-sided")) { s.o.duplex = 0 } }
+      Button(tr("Cancel"), role: .cancel) {}
+    } message: {
+      Text(
+        tr(
+          "This printer does not support %@. Choose another mode before printing.",
+          Options.duplex[s.o.duplex]))
     }
     .sheet(isPresented: $s.savePreset) {
       PresetEditor(s: s, item: Preset(name: "", settings: s.o), original: nil)
@@ -532,12 +547,16 @@ struct StudioView: View {
           Text(tr("Portrait")).tag(false)
           Text(tr("Landscape")).tag(true)
         }.disabled(s.o.booklet)
-        pick(
-          tr("Sides"), \.duplex, Options.duplex,
-          choices: s.capabilities.duplexChoices.filter { !s.o.booklet || [1, 4].contains($0) }
-        )
-        .disabled(s.readingCapabilities)
-        if s.o.automatic {
+        Picker(tr("Sides"), selection: $s.o.duplex) {
+          if !s.duplexChoices.contains(s.o.duplex) {
+            Text(Options.duplex[s.o.duplex]).tag(s.o.duplex).disabled(true)
+          }
+          ForEach(s.duplexChoices, id: \.self) { i in Text(Options.duplex[i]).tag(i) }
+        }.disabled(s.readingCapabilities)
+        if s.requiresDuplexChoice {
+          Button(tr("Automatic duplex unavailable")) { resolveDuplex = true }
+            .foregroundStyle(.orange)
+        } else if s.o.automatic {
           Text(
             tr(
               "The printer flips sheets. Odd-length documents are padded to start the next file on a new sheet."

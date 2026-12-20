@@ -145,8 +145,8 @@ import PDFKit
     }
     let key = PlanKey(
       documents: docs.map(\.id), counts: counts, options: layout,
-      selected: chosen, single: only, reverseFirst: calibration?.reverseFirst ?? false,
-      rotateSecond: calibration?.rotateSecond ?? false,
+      selected: chosen, single: only, reverseFirst: o.manual && calibration?.reverseFirst == true,
+      rotateSecond: o.manual && calibration?.rotateSecond == true,
       padding: o.duplex == 0 ? .blank : padding, copies: copies)
     if let lastPlan, lastPlan.0 == key { return lastPlan }
     let value = DuplexPlanner(

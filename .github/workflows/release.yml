@@ -18,6 +18,16 @@ jobs:
           test -s "docs/releases/$GITHUB_REF_NAME.md"
       - name: Run offline regression tests
         run: ./build.sh test
+      - name: Archive paper path evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: duplex-traces
+          path: |
+            build/duplex-p0/index.json
+            build/duplex-p0/traces/*.json
+            build/DuplexSimulator.html
+          retention-days: 14
       - name: Exercise native windows and keyboard shortcuts with simulated queues
         run: ./Tests/window-smoke.sh
       - name: Build and verify universal ZIP and DMG

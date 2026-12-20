@@ -25,6 +25,22 @@ struct Difference: Codable, CustomStringConvertible {
   }
 }
 
+private func readPair(_ sheet: Path.Sheet, _ readingFlip: Path.Flip) -> Pair? {
+  // Read the two registered images directly, independently of turn() and visible.
+  // The back is viewed through the opposite axis, with the head mirrored.
+  precondition(readingFlip != .none)
+  guard var front = sheet.up == .a ? sheet.a : sheet.b else {
+    return nil
+  }
+  var back = sheet.up == .a ? sheet.b : sheet.a
+  front.degrees = (front.degrees + sheet.head) % 360
+  if let angle = back?.degrees {
+    let axis = readingFlip == .leftRight ? 0 : 180
+    back?.degrees = (angle + axis - sheet.head + 360) % 360
+  }
+  return Pair(front, back)
+}
+
 func inspect(_ result: Path.Result, expected: [Pair], readingFlip: Path.Flip) -> Difference? {
   var seen = Set<Int>()
   for i in 0..<max(result.output.count, expected.count) {
@@ -41,19 +57,9 @@ func inspect(_ result: Path.Result, expected: [Pair], readingFlip: Path.Flip) ->
     }
     let sheet = result.output[i]
     guard seen.insert(sheet.id).inserted else { return mismatch(sheet.id, "duplicate sheet") }
-    // Read the two registered images directly, independently of turn() and visible.
-    // The back is viewed through the opposite axis, with the head mirrored.
-    precondition(readingFlip != .none)
-    guard var front = sheet.up == .a ? sheet.a : sheet.b else {
+    guard let actual = readPair(sheet, readingFlip) else {
       return mismatch(sheet.id, "untouched front")
     }
-    var back = sheet.up == .a ? sheet.b : sheet.a
-    front.degrees = (front.degrees + sheet.head) % 360
-    if let angle = back?.degrees {
-      let axis = readingFlip == .leftRight ? 0 : 180
-      back?.degrees = (angle + axis - sheet.head + 360) % 360
-    }
-    let actual = Pair(front, back)
     if !expected.indices.contains(i) || actual != expected[i] {
       return mismatch(sheet.id, actual.description)
     }
@@ -82,6 +88,7 @@ private struct Trace: Codable {
   let scenario: Scenario
   let result: Path.Result
   let difference: Difference?
+  let reading: [Pair?]
 }
 
 private func page(_ n: Int, _ document: String = "A", _ copy: Int = 1) -> Path.Impression {
@@ -112,12 +119,16 @@ func fixtures() -> [Scenario] {
   let e = page(5)
   let f = page(6)
   let g = page(7)
-  let book8 = sample(
+  var book8 = sample(
     "booklet8", [grid(4, 5), grid(2, 7)], [grid(6, 3), grid(8, 1)],
     [Pair(grid(8, 1), grid(2, 7)), Pair(grid(6, 3), grid(4, 5))])
-  let book5 = sample(
+  var book5 = sample(
     "booklet5", [grid(4, 5), grid(2, nil)], [grid(nil, 3), grid(nil, 1)],
     [Pair(grid(nil, 1), grid(2, nil)), Pair(grid(nil, 3), grid(4, 5))])
+  book8.input.mediaEdge = .left
+  book8.input.reload.edge = .left
+  book5.input.mediaEdge = .left
+  book5.input.reload.edge = .left
   return [
     sample(
       "odd7", [pad(), f, d, b], [g, e, c, a], [Pair(a, b), Pair(c, d), Pair(e, f), Pair(g, pad())]),
@@ -204,6 +215,14 @@ private func cases() -> [Scenario] {
     $0.input.reload.flip = .endOverEnd
     $0.readingFlip = .endOverEnd
   }
+  add("landscapeLeft", standard, valid: true) {
+    $0.input.mediaEdge = .left
+    $0.input.reload.edge = .left
+  }
+  add("landscapeRight", standard) {
+    $0.input.mediaEdge = .left
+    $0.input.reload.edge = .right
+  }
   add("leftEdge", standard) { $0.input.reload.edge = .left }
   add("rightEdge", standard) { $0.input.reload.edge = .right }
   add("faceDown", standard) { $0.input.device.faceDown = true }
@@ -213,6 +232,10 @@ private func cases() -> [Scenario] {
   add("wrongDocument", standard) { $0.input.first.faces[0].document = "B" }
   add("lost", standard) { $0.input.fault = .init(pass: 1, position: 2, kind: .loseSheet) }
   add("duplicate", standard) { $0.input.fault = .init(pass: 2, position: 2, kind: .duplicateSheet) }
+  add("jamRecovery", standard, valid: true) {
+    $0.input.fault = .init(pass: 2, position: 3, kind: .stopBefore)
+    $0.input.resumeAfterPause = true
+  }
   add("jam", standard) { $0.input.fault = .init(pass: 2, position: 3, kind: .stopBefore) }
   let odd = samples.first { $0.input.name == "odd7" }!
   add("skipWhite", odd) { $0.input.device = .e }
@@ -290,6 +313,11 @@ private func validateMechanics(_ trace: Trace) {
   case "lost":
     require(events.contains { $0.action == .lose } && result.stopped?.action == .emptyFeeder)
   case "duplicate": require(output.count == 5 && Set(output.map(\.id)).count == 4)
+  case "jamRecovery":
+    let i = events.firstIndex { $0.action == .stopped }!
+    require(events[i + 1].action == .resumed && events[i + 2].action == .pick)
+    require(events[i].sheet?.id == events[i + 2].sheet?.id && events[i + 2].position == 3)
+    require(numbers(output) == [1, 3, 5, 7])
   case "jam":
     require(
       result.stopped?.position == 3 && numbers(output) == [5, 7] && result.remaining.count == 2)
@@ -306,7 +334,8 @@ private func execute(_ scenario: Scenario) -> Trace {
   let result = Path.run(scenario.input)
   return Trace(
     scenario: scenario, result: result,
-    difference: inspect(result, expected: scenario.expected, readingFlip: scenario.readingFlip))
+    difference: inspect(result, expected: scenario.expected, readingFlip: scenario.readingFlip),
+    reading: result.output.map { readPair($0, scenario.readingFlip) })
 }
 
 #if !PLANNER_CHECK
@@ -354,6 +383,9 @@ private func execute(_ scenario: Scenario) -> Trace {
         }
         validateMechanics(trace)
       }
+      try encoder.encode(scenarios.map { $0.input.name }).write(
+        to: directory.deletingLastPathComponent().appendingPathComponent("index.json"),
+        options: .atomic)
       print(
         "PASS P0 physical printer A–F: \(scenarios.count-rejected) correct stacks, \(rejected) negative controls rejected"
       )

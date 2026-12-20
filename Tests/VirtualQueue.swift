@@ -13,8 +13,16 @@ import PDFKit
   let profile = PrinterCapabilities(
     papers: [.a4], media: ["stationery"], sources: ["tray-1"],
     resolutions: ["600dpi"], quality: [2], colors: ["color"],
-    sides: ["one-sided", "two-sided-short-edge"], scaling: ["none"], canDisableBlankSkipping: true,
+    sides: ["one-sided", "two-sided-long-edge", "two-sided-short-edge"], scaling: ["none"],
+    canDisableBlankSkipping: true,
     maxCopies: 4, fromQueue: true)
+  let automatic: [Int?] = [1, 2, 3, nil, 1001, 1002]
+  let fronts: [Int?] = [1001, 3, 1, 1001, 3, 1]
+  let expected: [[Int?]] = [
+    automatic, automatic, [1002, nil, 2, 1002, nil, 2], fronts, [2, nil, 1002, 2, nil, 1002],
+    fronts,
+  ]
+  var sent = 0
   func spool(_ queue: String, _ file: URL, _ args: [String], _ attempt: UUID?) throws -> Int32 {
     guard queue == printer.id,
       let http = httpConnect2(
@@ -23,6 +31,13 @@ import PDFKit
     defer { httpClose(http) }
     httpSetTimeout(http, 5, nil, nil)
     guard let pdf = CGPDFDocument(file as CFURL) else { throw Problem("Malformed print PDF") }
+    guard expected.indices.contains(sent), pdf.numberOfPages == expected[sent].count
+    else { throw Problem("Unexpected job or page count") }
+    let labels = try (1...pdf.numberOfPages).flatMap { i in
+      try readTargets(pdf.page(at: i)!, Options(), turned: sent == 5)
+    }
+    guard labels == expected[sent] else { throw Problem("Wrong pass \(sent): \(labels)") }
+    sent += 1
     let digest = try RecoveryStore.digest(file).base64EncodedString()
     print("payload", pdf.numberOfPages, digest)
     return try Submission.spool(queue, file, args, connection: http, attempt: attempt)
@@ -32,10 +47,14 @@ import PDFKit
     spool: { try spool($0, $1, $2, nil) }, spoolAttempt: { try spool($0, $1, $2, $3) })
   let root = try PrintFiles()
   defer { withExtendedLifetime(root) {} }
+  let suite = UUID().uuidString
+  let defaults = UserDefaults(suiteName: suite)!
+  defer { defaults.removePersistentDomain(forName: suite) }
   let studio = Studio(
     recovery: RecoveryStore(folder: root.folder.appendingPathComponent("Pending")),
-    initialQueue: printer.id, readJobs: { _ in QueueSnapshot() }, transport: transport)
-  studio.docs = [try TestCharts.make(calibration: true)]
+    initialQueue: printer.id, context: WorkspaceContext(defaults: defaults),
+    readJobs: { _ in QueueSnapshot() }, transport: transport)
+  studio.docs = [try codedOriginal(1, 3), try codedOriginal(2, 2)]
   studio.printers = [printer]
   studio.installCapabilities(profile)
   studio.copies = 2
@@ -54,19 +73,29 @@ import PDFKit
       )
     }
   }
+  studio.corrections = FeedProfile(reverseFirst: true, rotateSecond: true)
   try await submit(4, 101)
-  try await submit(1, 102)
-  guard let front = studio.frontJob else { throw Problem("Missing manual fronts") }
-  let response = QueueSnapshot.read([front])
-  guard response.conflicts.isEmpty, response.states[printer.id]?[102] == .completed,
-    response.reportedSheets[front.id] == 4
-  else {
-    throw Problem("Did not match loopback attempt")
+  try await submit(3, 102)
+  precondition(studio.back == nil && !studio.recovery.exists)
+  for number: Int32 in [103, 105] {
+    let enabled = number == 105
+    studio.corrections = FeedProfile(reverseFirst: enabled, rotateSecond: enabled)
+    try await submit(1, number)
+    guard let front = studio.frontJob else { throw Problem("Missing manual fronts") }
+    let response = QueueSnapshot.read([front])
+    guard response.conflicts.isEmpty, response.states[printer.id]?[number] == .completed,
+      response.reportedSheets[front.id] == 6
+    else {
+      throw Problem("Did not match loopback attempt")
+    }
+    studio.applyJobStates(response.states, to: [front.id])
+    studio.printJob(verified: true)
+    try await idle(studio)
+    guard let back = studio.backJob, back.number == number + 1 else {
+      throw Problem("Missing manual backs: \(studio.error)")
+    }
+    studio.applyJobStates([printer.id: [number + 1: .completed]], to: [back.id])
+    precondition(studio.back == nil && !studio.recovery.exists)
   }
-  studio.applyJobStates(response.states, to: [front.id])
-  studio.printJob(verified: true)
-  try await idle(studio)
-  guard studio.backJob?.number == 103 else {
-    throw Problem("Missing manual backs: \(studio.error)")
-  }
+  precondition(sent == 6)
 }

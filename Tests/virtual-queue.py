@@ -79,7 +79,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
                 reply += field(0x45, 'job-printer-uri',
                                f'ipp://127.0.0.1:{self.server.server_port}/printers/TankPrintLoopback'.encode())
         elif operation == 9:  # Get-Job-Attributes
-            reply += b'\2' + field(0x21, 'job-media-sheets-completed', struct.pack('>I', 4))
+            reply += b'\2' + field(0x21, 'job-media-sheets-completed', struct.pack('>I', 6))
         elif operation == 5:  # Create-Job
             number = 101 + len(self.server.jobs)
             self.server.jobs[number] = [attrs, None]
@@ -110,14 +110,14 @@ def main():
                            check=True, timeout=45, stdout=subprocess.PIPE, text=True)
         finally:
             server.shutdown()
-        assert sorted(server.jobs) == [101, 102, 103]
+        assert sorted(server.jobs) == list(range(101, 107))
         payloads = [line.split() for line in result.stdout.splitlines() if line.startswith('payload ')]
-        assert len(payloads) == 3, payloads
+        assert len(payloads) == 6, payloads
         for number, (attrs, document) in server.jobs.items():
             digest = base64.b64encode(hashlib.sha256(document).digest()).decode()
-            assert payloads[number-101] == ['payload', '4', digest]
-            expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number == 101 else 1), 'media': b'iso_a4_210x297mm',
-                        'sides': b'two-sided-short-edge' if number == 101 else b'one-sided',
+            assert payloads[number-101] == ['payload', '6', digest]
+            expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number <= 102 else 1), 'media': b'iso_a4_210x297mm',
+                        'sides': {101: b'two-sided-short-edge', 102: b'two-sided-long-edge'}.get(number, b'one-sided'),
                         'outputorder': b'normal', 'number-up': struct.pack('>I', 1), 'print-quality': struct.pack('>I', 5),
                         'media-type': b'stationery', 'media-source': b'tray-1',
                         'printer-resolution': struct.pack('>IIB', 600, 600, 3),
@@ -126,10 +126,11 @@ def main():
                 assert attrs.get(key) == value, (number, key, attrs)
             assert document.startswith(b'%PDF') and b'%%EOF' in document[-2048:]
         assert server.jobs[101][0]["job-name"] == b"TankPrint"
-        manual = {server.jobs[n][0]["job-name"] for n in (102, 103)}
-        assert len(manual) == 2 and all(name.startswith(b"TankPrint-") for name in manual)
-        assert server.jobs[102][1] != server.jobs[103][1]
-    print('PASS loopback IPP: libcups automatic duplex and two manual passes, PDF payloads, attempt titles, Get-Jobs and job attributes')
+        manual = {server.jobs[n][0]["job-name"] for n in range(103, 107)}
+        assert len(manual) == 4 and all(name.startswith(b"TankPrint-") for name in manual)
+        assert server.jobs[102][0]['job-name'] == b'TankPrint'
+        assert all(server.jobs[n][1] != server.jobs[n+1][1] for n in (103, 105))
+    print('PASS loopback IPP: libcups both automatic edges and four manual passes, decoded PDF labels and digests, attempt titles, Get-Jobs and job attributes')
 
 
 if __name__ == '__main__':

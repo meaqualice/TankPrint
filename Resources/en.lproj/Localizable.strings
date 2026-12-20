@@ -400,3 +400,5 @@
 "Legacy job. Check the paper and system queue. Only local removal is available." = "Legacy job. Check the paper and system queue. Only local removal is available.";
 "Cannot verify the saved job. Check the paper and system queue before discarding." = "Cannot verify the saved job. Check the paper and system queue before discarding.";
 "The saved queue or job identity conflicts with current status. Check both passes and the paper." = "The saved queue or job identity conflicts with current status. Check both passes and the paper.";
+"Automatic duplex unavailable" = "Automatic duplex unavailable";
+"This printer does not support %@. Choose another mode before printing." = "This printer does not support %@. Choose another mode before printing.";

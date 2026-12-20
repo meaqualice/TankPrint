@@ -202,11 +202,20 @@ private final class FakeQueue {
     precondition(
       studio.error.isEmpty && studio.history.count == 1 && studio.history.first?.pass == .automatic)
     precondition(!store.exists && studio.back == nil)
+    let stale = studio.reviewSnapshot()
     studio.installCapabilities(
       PrinterCapabilities(colors: ["monochrome"], sides: ["one-sided"], maxCopies: 1))
-    precondition(
-      studio.o.duplex == 0 && studio.o.color == 1 && studio.copies == 1
-        && !studio.adjustment.isEmpty)
+    precondition(studio.requiresDuplexChoice && !studio.canSubmit && studio.o.duplex == edge)
+    precondition(studio.duplexChoices == [0, 1] && studio.copies == 3 && studio.o.color == 1)
+    studio.printReviewed(stale)
+    precondition(!studio.busy && !studio.error.isEmpty && studio.history.count == 1)
+    studio.changeMode(.booklet)
+    precondition(studio.requiresDuplexChoice && studio.o.duplex == 4 && studio.duplexChoices == [1])
+    studio.o.duplex = 1
+    precondition(!studio.requiresDuplexChoice && studio.copies == 3)
+    studio.changeMode(.grid)
+    studio.o.duplex = 0
+    precondition(studio.copies == 1 && !studio.adjustment.isEmpty)
     precondition(studio.submission.arguments.contains("sides=one-sided"))
     studio.applyPreset(Options(duplex: 2, up: 2))
     precondition(studio.o.duplex == 1 && studio.legacyMode && !studio.adjustment.isEmpty)

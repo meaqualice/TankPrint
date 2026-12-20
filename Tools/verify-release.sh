@@ -17,6 +17,7 @@ verify_app() {
   codesign --verify --strict --all-architectures "$app"
   xcrun lipo "$app/Contents/MacOS/TankPrint" -verify_arch arm64
   xcrun lipo "$app/Contents/MacOS/TankPrint" -verify_arch x86_64
+  test -z "$(find "$app" \( -name '*DuplexSimulator*' -o -name '*.html' \) -print)"
   cmp Info.plist "$app/Contents/Info.plist"
   test -s "$app/Contents/Resources/TankPrint.icns"
   for item in Word.applescript {en,zh-Hans}.lproj/{InfoPlist,Localizable}.strings; do

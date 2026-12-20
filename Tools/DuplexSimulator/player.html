@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TankPrint · 走纸回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ee;color:#183934;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1050px;margin:auto;padding:24px}header,section,article,footer{border-radius:16px;padding:20px;margin-bottom:14px}
+header{background:#104740;color:#fff}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:17px}
+header small{color:#98e1c9;letter-spacing:.17em;font-weight:bold}small,label{font-size:13px;color:#536563}
+section,footer{background:white;border:1px solid #dcdfd7}.row,.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row{justify-content:space-between}label{flex:1}label:last-child{flex:2}
+button,select{font:inherit;font-size:14px;border:1px solid #c9d5d0;background:white;border-radius:8px;padding:6px 10px;color:#133c37;cursor:pointer}
+select{display:block;width:100%;min-width:88px}button:hover{background:#e2f4ec}button:disabled{opacity:.4;cursor:auto}
+#play{background:#126551;color:white;min-width:72px}input{accent-color:#136654;width:100%;margin:16px 0}
+.stage{display:grid;grid-template-columns:1fr 1.65fr 1fr;gap:12px}
+article{background:#e1ebe6;min-width:0}article:last-child{background:#f6e8cd}article:nth-child(2){background:#fff;text-align:center}
+.stack{max-height:235px;overflow:auto;margin-top:10px}.stack div{padding:5px 8px;background:#fffffff2;margin:0 0 4px;border-radius:5px;font-size:13px;border-bottom:2px solid #15261d22}
+.faces{display:flex;gap:13px;margin:14px 0;justify-content:center}
+.paper{background:#fbfaf5;border:1px solid #c3c8c5;border-radius:4px;padding:10px;min-height:150px;flex:1;max-width:134px;box-shadow:0 4px 0 #edece5}
+.paper b{display:block;font-size:32px;color:#147b5b}.paper.up{border:2px solid #16785d;background:#effaf4}
+#status{background:#d0f5de;color:#124832;border-radius:9px;padding:6px 12px}
+#status.bad{background:#ffe0d3;color:#862e14}.bad{color:#9e3018;background:#fff1e5}#diff{overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+td,th{padding:8px;border-bottom:1px solid #e6ebe8}footer{overflow:auto}#progress{font-size:14px}
+@media(max-width:750px){main{padding:10px}.stage{grid-template-columns:1fr 1fr}article:nth-child(2){grid-area:1/1/2/3}
+article,header,section,footer{padding:12px}label{min-width:40%}td{min-width:76px}}
+</style>
+<main>
+<header class="row"><div><small>TANKPRINT　 /　 PAPER PATH</small><h1>双面走纸回放</h1></div><span id="status"></span></header>
+<section><div class="controls">
+<label>原稿页数<select id="pages"></select></label><label>份数<select id="copies"></select></label>
+<label>排版<select id="layout"></select></label><label>纸路<select id="device"></select></label>
+<label>结果<select id="result"></select></label><button id="reset">清除筛选</button>
+<label>Swift 样例<select id="sample"></select></label></div></section>
+<div class="stage">
+<article><h2 id="inTitle"></h2><small id="pickup"></small><div class="stack" id="feeder"></div></article>
+<article><h2 id="action" aria-live="polite"></h2><div class="faces" id="faces"></div><small id="details"></small></article>
+<article><h2 id="outTitle"></h2><small>从顶到底 · 当前趟</small><div class="stack" id="tray"></div></article>
+</div>
+<section>
+<div class="row"><strong id="progress"></strong><small id="step"></small></div>
+<input type="range" id="seek" aria-label="事件位置" min="0" value="0">
+<div class="controls"><button id="prev">上一步</button><button id="play">播放</button><button id="next">下一步</button>
+<button id="flipStack">翻面</button><button id="skip">跳白</button><button id="stopped">停机</button>
+<button id="resumed">恢复</button><button id="end">成品</button></div>
+</section>
+<footer><h2>最终成品 · 从顶到底</h2><p id="diff"></p>
+<table><thead><tr><th>位置</th><th>纸张</th><th>预期正面 / 反面</th><th>实际正面 / 反面</th></tr></thead><tbody id="rows"></tbody></table>
+<small>绿色边框为朝上面。箭头表示字头方向。空格用 □ 标注。卡纸恢复仅演示模拟器原位继续走纸，应用只支持整趟重试。</small>
+</footer></main>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>/*PLAYER*/</script></html>

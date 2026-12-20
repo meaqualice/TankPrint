@@ -47,11 +47,12 @@ struct StudioCommands: Commands {
     }
     CommandGroup(replacing: .printItem) {
       Button(tr("Print…")) {
-        guard let target = owner, target.idle, !target.docs.isEmpty, !target.readingCapabilities
+        guard let target = owner, target.idle, !target.docs.isEmpty, !target.readingCapabilities,
+          !target.requiresDuplexChoice
         else { return }
         target.confirm = true
       }.keyboardShortcut("p")
-        .disabled(!s.idle || s.docs.isEmpty || s.readingCapabilities)
+        .disabled(!s.idle || s.docs.isEmpty || s.readingCapabilities || s.requiresDuplexChoice)
     }
     CommandMenu(tr("Preview")) {
       Button(tr("Zoom in")) { owner?.magnify(0.25) }.keyboardShortcut("+")

@@ -9,6 +9,9 @@ if [[ "${1:-}" == test ]]; then
   cp -R Resources/*.lproj build/
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Tests/Test.swift -o build/check
   build/check
+  # Standalone physical oracle, with no application sources or CUPS transport.
+  xcrun swiftc "${flags[@]}" Tests/{PhysicalPrinterSimulator,PhysicalPrinterPDF,PhysicalPrinterCheck}.swift -o build/physical-printer
+  build/physical-printer
   xcrun swiftc "${flags[@]}" Sources/Localization.swift Sources/Word.swift Sources/Core.swift Sources/Studio.swift Sources/WorkspaceContext.swift Sources/DocumentSession.swift Sources/QueueService.swift Sources/PrintJobManager.swift Sources/BackgroundRead.swift Sources/Updates.swift Sources/Workspace.swift Sources/PrintingTools.swift Sources/Jobs.swift Sources/Printers.swift Sources/Capabilities.swift -import-objc-header Sources/Printing.h -lcups Tests/Sample.swift Tests/Workflow.swift Tests/DuplexSafety.swift Tests/Reliability.swift Tests/VirtualQueue.swift Tests/Responsiveness.swift Tests/SessionBoundaries.swift Tests/ToolsCheck.swift Tests/WorkspaceCheck.swift -o build/sample
   build/sample -interfaceLanguage zh-Hans
   python3 Tests/virtual-queue.py ./build/sample

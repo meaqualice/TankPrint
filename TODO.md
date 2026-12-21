@@ -1,6 +1,6 @@
 # TankPrint 持续优化清单
 
-**v0.7.0 双面打印重写**　[设计规范](docs/duplex-v0.7.0.md) · [双语发布说明](docs/releases/v0.7.0.md)。[v0.7.0 正式版](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 已发布。发布范围内 17 项均已验收。[P5 与 T12](#p5-断点续打与损坏纸重建) 已在发布后的主分支完成无纸验收。v0.7.0 安装包仍只支持整趟重试。升级前先用旧版完成待处理任务，v1 不能续打。
+**v0.7.0 双面打印重写**　[设计规范](docs/duplex-v0.7.0.md) · [双语发布说明](docs/releases/v0.7.0.md)。[v0.7.0 正式版](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 已发布。发布范围内 17 项均已验收。[P5 与 T12](#p5-断点续打与损坏纸重建) 已完成无纸验收，纳入 [v0.7.1](docs/releases/v0.7.1.md)。v0.7.0 安装包仍只支持整趟重试。升级前先用旧版完成待处理任务，v1 不能续打。
 
 ## 既有维护清单
 

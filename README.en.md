@@ -2,7 +2,7 @@
 
 # TankPrint
 
-[简体中文](README.md) · **English** · [Download v0.7.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
+[简体中文](README.md) · **English** · [Download v0.7.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) · macOS 14+ · Apple Silicon and Intel · [GPL-3.0-only](LICENSE)
 
 Queue PDFs, photos and Word documents, select pages across files, preview the layout and print or export a PDF. TankPrint uses your existing macOS print queues. Available features depend on the capabilities reported by CUPS and the printer.
 
@@ -16,7 +16,7 @@ The built-in sample works offline. The printer in these screenshots was unreacha
 2. Open TankPrint. For DOCX files, install [Microsoft Word](https://www.microsoft.com/microsoft-365/word) or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/). PDFs and images work without either converter.
 3. Choose **TankPrint → Check for Updates…** or **Settings → Software updates** to check the latest stable GitHub release. A newer version opens from a link in Settings. Finish any pending print jobs and export drafts you need to keep, then quit TankPrint before replacing the app.
 
-**Before upgrading to v0.7.0, finish pending manual duplex jobs in the previous version.** Pass order has changed. The app retains v1 records but cannot resume or convert them.
+**If upgrading from v0.6.x or earlier, finish pending manual duplex jobs in the old app first.** TankPrint retains v1 records but cannot resume or convert them. Version 0.7.1 reads v2 jobs from 0.7.0. After saving a checkpoint, finish the job in 0.7.1 or a later version that supports checkpoints.
 
 This build is ad hoc signed and has not been notarized by Apple. macOS may block it. You can also [build from source](#build-and-test). Both architecture slices are checked during packaging. Intel hardware and a clean installation on a fresh Mac have not been tested.
 
@@ -77,15 +77,15 @@ To add TankPrint to the macOS PDF menu, move it to its permanent location first,
 - Finish pending jobs in the old app before upgrading. Old calibrations are retained separately and old pass files cannot be resumed. See the [v0.6.5 instructions](https://github.com/meaqualice/TankPrint/blob/v0.6.5/README.en.md) for that release. Export a four-page direction test PDF under **Manual Duplex** without printing. Reset restores both correction switches to off and padding to blank for the selected queue.
 - Open **Reload guide…** in the document window or **Print Jobs**. After the entire stack is out, check the expected sheet and padding counts before continuing once. **Sheet count mismatch** pauses the task across restarts. Refresh the queue and check for jams, missing paper or unfinished work. A shortfall equal to the padding count may indicate skipped blanks. Returning to the guide never submits a job.
 - You can cancel preparation and manage submitted jobs in **Print Jobs**. CUPS completion does not establish physical output. Before retrying, check the printer and queue. Retrying repeats the whole pass. An uncertain second pass is never automatically resent.
+- In **v0.7.1**, open **Recover sheets…** from the document or Print Jobs once the original job has ended. Enter the last continuously correct position in the original pass, including prior batches. Zero starts over. The full count sends nothing further for that pass. Review the next sheet and remaining positions before sending. Stop if order, orientation or job status is unclear.
+- If sheet 3 was damaged but sheet 4 printed correctly, enter 2 for the prefix, 3 for damage and 4 for separately verified good output. Check the copy, file number and both thumbnails. Isolate waste, rebuild both sides on fresh stock and set the replacement aside. Place later batches on top, then turn the whole first-pass stack over. Resume the second pass only on matching first-pass sheets. Insert replacements at the indicated positions and verify the finished stack.
 - **Diagnostics** can export a grayscale chart and validate monochrome and 1200 dpi parameters without uploading a document or creating a job. Acceptance does not establish black-only ink use or physical resolution. App-side grayscale and binary rendering use 300 dpi for draft and normal quality, 600 dpi for high quality.
 
 ## DOCX and privacy
 
 - Word is the default converter. Close the original in Word first. If Word export fails, you can confirm a switch to LibreOffice for that file. Inspect fonts, revisions, comments and page breaks in the preview. Legacy DOC and DOCM are unsupported.
 - Conversion runs locally. Word may request Automation access and permission for `~/Library/Caches/local.tankprint.desktop/Word`. Grant access only to that dedicated folder. Unexpected exits may leave temporary files.
-- Version 0.7.0 stores both pass PDFs and a v2 manifest in a private task folder under `Pending` or `PendingQuick` in `~/Library/Application Support/local.tankprint.desktop/`. These files contain printable content. TankPrint verifies both PDFs and the sheet mapping, then checks the original queue and job IDs. The original documents are no longer needed after preparation.
-- **On main after v0.7.0**, open **Recover sheets…** from the document or Print Jobs once the original job has ended. Enter the last continuously correct position in the original pass, including prior batches. Zero starts over. The full count sends nothing further for that pass. Review the next sheet and remaining positions before sending. Stop if order, orientation or job status is unclear. Finish recovery with a build that supports checkpoints.
-- If sheet 3 was damaged but sheet 4 printed correctly, enter 2 for the prefix, 3 for damage and 4 for separately verified good output. Check the copy, file number and both thumbnails. Isolate waste, rebuild both sides on fresh stock and set the replacement aside. Place later batches on top, then turn the whole first-pass stack over. Resume the second pass only on matching first-pass sheets. Insert replacements at the indicated positions and verify the finished stack.
+- Version 0.7.1 stores both pass PDFs and a v2 manifest in a private task folder under `Pending` or `PendingQuick` in `~/Library/Application Support/local.tankprint.desktop/`. These files contain printable content. TankPrint verifies both PDFs and the sheet mapping, then checks the original queue and job IDs. The original documents are no longer needed after preparation.
 - If preparation finished before the first submission attempt, choose **Send first pass**. If a reply was lost, refresh **Print Jobs** to look for the unique attempt ID. A missing number does not prove the job was never sent. Canceled or aborted passes keep their files and queue reservation for explicit recovery or removal. Resolve any conflicts before printing again. Legacy records cannot be resumed or converted. Local removal never cancels a CUPS job.
 - While manual duplex is in progress, the other window can edit, export and use another queue. It must wait before submitting to the same queue. This protection covers only these two windows and cannot prevent jobs from other apps or other queues for the same device.
 - Review first-pass order and second-pass rotation before printing. Expand **View actual print order** for copy, file, slot, padding and rotation details by pass. Changes to duplex settings or queue capabilities prompt a fresh review. Reading previews and exports omit print-only rotations.
@@ -122,6 +122,6 @@ Run `./Tests/benchmark.sh` to benchmark [print preparation, previews and slow qu
 ./build/update-check --live
 ```
 
-Use `./Tools/package.sh v0.7.0` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
+Use `./Tools/package.sh v0.7.1` for a local universal build. A matching version tag and release notes trigger the [release workflow](.github/workflows/release.yml). It runs the tests, verifies both packages and uploads a draft. Verify the downloaded assets with `./Tools/verify-release.sh path/to/downloads` before publishing.
 
 [Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Performance](docs/performance.md) · [Acknowledgements](README.md#参考项目) · [License](LICENSE)

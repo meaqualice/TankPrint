@@ -1,8 +1,9 @@
 # 更新日志
 
-## 未发布
+## [0.7.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) · 2026-12-21
 
 - 手动双面支持按两趟的原执行位置续打，保留已核实的好纸。损坏纸用新纸独立重建两面，按成品位置插回。支持重启后继续核对，详见 [P5 无纸验收](TODO.md#p5-断点续打与损坏纸重建)。
+- 兼容 v0.7.0 的 v2 任务。保存断点后请用支持断点的版本完成。详见[中英文发布说明](docs/releases/v0.7.1.md)。
 
 ## [0.7.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) · 2026-12-20
 

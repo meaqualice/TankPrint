@@ -75,7 +75,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             for number, (job, _) in self.server.jobs.items():
                 reply += b'\2' + field(0x21, 'job-id', struct.pack('>I', number))
                 reply += field(0x42, 'job-name', job['job-name'])
-                reply += field(0x23, 'job-state', struct.pack('>I', 9))
+                reply += field(0x23, 'job-state', struct.pack('>I', 8 if number == 107 else 9))
                 reply += field(0x45, 'job-printer-uri',
                                f'ipp://127.0.0.1:{self.server.server_port}/printers/TankPrintLoopback'.encode())
         elif operation == 9:  # Get-Job-Attributes
@@ -110,12 +110,12 @@ def main():
                            check=True, timeout=45, stdout=subprocess.PIPE, text=True)
         finally:
             server.shutdown()
-        assert sorted(server.jobs) == list(range(101, 107))
+        assert sorted(server.jobs) == list(range(101, 112))
         payloads = [line.split() for line in result.stdout.splitlines() if line.startswith('payload ')]
-        assert len(payloads) == 6, payloads
+        assert len(payloads) == 11, payloads
         for number, (attrs, document) in server.jobs.items():
             digest = base64.b64encode(hashlib.sha256(document).digest()).decode()
-            assert payloads[number-101] == ['payload', '6', digest]
+            assert payloads[number-101] == ['payload', str({108: 1, 109: 1, 110: 4, 111: 5}.get(number, 6)), digest]
             expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number <= 102 else 1), 'media': b'iso_a4_210x297mm',
                         'sides': {101: b'two-sided-short-edge', 102: b'two-sided-long-edge'}.get(number, b'one-sided'),
                         'outputorder': b'normal', 'number-up': struct.pack('>I', 1), 'print-quality': struct.pack('>I', 5),
@@ -126,11 +126,11 @@ def main():
                 assert attrs.get(key) == value, (number, key, attrs)
             assert document.startswith(b'%PDF') and b'%%EOF' in document[-2048:]
         assert server.jobs[101][0]["job-name"] == b"TankPrint"
-        manual = {server.jobs[n][0]["job-name"] for n in range(103, 107)}
-        assert len(manual) == 4 and all(name.startswith(b"TankPrint-") for name in manual)
+        manual = {server.jobs[n][0]["job-name"] for n in range(103, 112)}
+        assert len(manual) == 9 and all(name.startswith(b"TankPrint-") for name in manual)
         assert server.jobs[102][0]['job-name'] == b'TankPrint'
         assert all(server.jobs[n][1] != server.jobs[n+1][1] for n in (103, 105))
-    print('PASS loopback IPP: libcups both automatic edges and four manual passes, decoded PDF labels and digests, attempt titles, Get-Jobs and job attributes')
+    print('PASS loopback IPP: libcups both automatic edges and four manual passes plus T12 abort, blank repair and filtered continuation, decoded PDF labels and digests, attempt titles, Get-Jobs and job attributes')
 
 
 if __name__ == '__main__':

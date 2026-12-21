@@ -136,7 +136,7 @@ struct DuplexPlanner {
       options: options, current: current, selection: selection)
   }
 
-  struct SheetID: Hashable {
+  struct SheetID: Hashable, Codable {
     let task: UUID
     let copy: Int
     let document: Int

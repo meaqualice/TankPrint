@@ -2,6 +2,10 @@ import PDFKit
 
 @main struct SampleCheck {
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--continuation") {
+      try await checkDuplexContinuation()
+      return
+    }
     if CommandLine.arguments.contains("--virtual-queue") {
       try await checkVirtualQueue()
       return
@@ -159,6 +163,7 @@ import PDFKit
     try await checkWorkflow()
     try await checkDuplexSafety()
     try await checkDuplexRecovery()
+    try await checkDuplexContinuation()
     try await checkReliability()
     try await checkResponsiveness()
     try await checkSessionBoundaries()

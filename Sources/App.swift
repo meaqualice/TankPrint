@@ -97,7 +97,15 @@ struct StudioView: View {
       } else {
         HStack {
           if s.busy { ProgressView().controlSize(.small) }
-          if s.backConflict || s.backJob != nil {
+          if s.jobs.continuing && !s.backConflict {
+            if let job = s.history.first {
+              Text(job.queue + " · " + job.status)
+              Spacer()
+              controls(job)
+            }
+            ContinuationButton(owner: s)
+            Button(tr("Discard")) { form.stopping = true }
+          } else if s.backConflict || s.backJob != nil {
             VStack(alignment: .leading) {
               if let job = s.backJob {
                 Text(job.queue + " · " + job.status).font(.headline)
@@ -116,6 +124,7 @@ struct StudioView: View {
             }
             Spacer()
             if let job = s.backJob { controls(job) }
+            ContinuationButton(owner: s)
             Button(tr("Refresh Queue")) { Task { await s.refreshJobs(manual: true) } }
             Button(tr("Discard")) { form.stopping = true }
           } else if let front = s.frontJob {
@@ -134,6 +143,7 @@ struct StudioView: View {
             }
             Spacer()
             controls(front)
+            ContinuationButton(owner: s)
             if front.canRetry && s.back?.paused != true {
               Button(tr("Abandon job")) { form.stopping = true }
             } else {
@@ -157,6 +167,7 @@ struct StudioView: View {
     }
     .environment(\.locale, Locale(identifier: s.language.code))
     .focusedSceneObject(s)
+    .modifier(ContinuationSheet(owner: s, target: .document))
     .onChange(of: s.printer?.identity) { _, _ in optionsReport.cancel() }
     .onChange(of: s.queue) { _, _ in optionsReport.cancel() }
     .onChange(of: s.language) { _, _ in optionsReport.cancel() }
@@ -186,7 +197,7 @@ struct StudioView: View {
       while !Task.isCancelled {
         await s.pollJobs()
         let other = s === workspace.main ? workspace.quick : workspace.main
-        if other.backJobID != nil { await other.pollJobs() }
+        if other.backJobID != nil || other.jobs.continuing { await other.pollJobs() }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       }
     }
@@ -930,7 +941,7 @@ private struct JobSection: View {
       if owner.damagedRecovery || owner.back != nil {
         RecoveryActions(owner: owner).id(owner.back?.taskID)
       }
-      if let pending = owner.back, let front = owner.frontJob, owner.backJobID == nil,
+      if !owner.jobs.continuing, let pending = owner.back, let front = owner.frontJob, owner.backJobID == nil,
         !owner.backConflict, !front.canRetry || pending.paused, !owner.damagedRecovery
       {
         HStack {
@@ -958,7 +969,7 @@ private struct JobRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(job.status).textSelection(.enabled)
-      if job.id == owner.backJobID, let pending = owner.back {
+      if !owner.jobs.continuing, job.id == owner.backJobID, let pending = owner.back {
         PassSummary(pending: pending, job: job)
       }
       Text(job.date.formatted() + " · " + job.queue).font(.caption).foregroundStyle(.secondary)

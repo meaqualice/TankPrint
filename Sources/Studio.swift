@@ -306,6 +306,7 @@ import UniformTypeIdentifiers
   @Published var confirm = false
   enum ReloadWindow { case document, center }
   @Published var reloadWindow: ReloadWindow?
+  @Published var continuationWindow: ReloadWindow?
 
   func continueSecondPass(task: UUID, manuallyVerified: Bool) {
     guard let pending = back, task == pending.taskID, !pending.paused,

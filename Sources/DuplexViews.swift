@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 
 struct DuplexControls: View {
@@ -161,7 +162,7 @@ struct ReloadButton: View {
     let target: Studio.ReloadWindow = center ? .center : .document
     Button(tr("Reload guide…")) { s.reloadWindow = target }
       .buttonStyle(.borderedProminent)
-      .disabled(s.busy || s.reloadWindow != nil)
+      .disabled(s.busy || s.reloadWindow != nil || s.continuationWindow != nil)
       .sheet(
         isPresented: Binding(
           get: { s.reloadWindow == target },
@@ -308,17 +309,348 @@ struct RecoveryActions: View {
           )
         )
         .foregroundStyle(.orange)
-      } else if let job = owner.backJob ?? owner.frontJob {
+      } else if let job = owner.jobs.continuing
+        ? owner.history.first : (owner.backJob ?? owner.frontJob)
+      {
         Text(job.queue + " · " + job.status)
       }
       Spacer()
+      ContinuationButton(owner: owner, target: .center)
       Button(tr("Remove Local Copy"), role: .destructive) { removing = true }
         .buttonStyle(.borderless).disabled(owner.busy)
     }
+    .modifier(ContinuationSheet(owner: owner, target: .center))
     .alert(tr("Discard local recovery? This does not cancel queued jobs."), isPresented: $removing)
     {
       Button(tr("Cancel"), role: .cancel) {}
       Button(tr("Remove Local Copy"), role: .destructive) { owner.discardBack() }
+    }
+  }
+}
+
+struct ContinuationButton: View {
+  @ObservedObject var owner: Studio
+  var target: Studio.ReloadWindow = .document
+
+  var body: some View {
+    if owner.back != nil, !owner.backConflict, !owner.damagedRecovery,
+      owner.jobs.continuing || owner.jobs.continuationAction != .wait
+    {
+      Button(tr("Recover sheets…")) { owner.continuationWindow = target }
+        .disabled(owner.busy || owner.continuationWindow != nil || owner.reloadWindow != nil)
+    }
+  }
+}
+
+struct ContinuationSheet: ViewModifier {
+  @ObservedObject var owner: Studio
+  let target: Studio.ReloadWindow
+
+  func body(content: Content) -> some View {
+    content.sheet(
+      isPresented: Binding(
+        get: { owner.continuationWindow == target },
+        set: { if !$0 && owner.continuationWindow == target { owner.continuationWindow = nil } })
+    ) {
+      if let task = owner.back?.taskID { ContinuationGuide(owner: owner, task: task) }
+    }.onDisappear {
+      if owner.continuationWindow == target { owner.continuationWindow = nil }
+    }
+  }
+}
+
+private struct ContinuationGuide: View {
+  @ObservedObject var owner: Studio
+  let task: UUID
+  @Environment(\.dismiss) private var dismiss
+  @State private var verified = false
+
+  var body: some View {
+    let jobs = owner.jobs
+    VStack(alignment: .leading, spacing: 12) {
+      if let record = jobs.journal, record.taskID == task, let pending = owner.back {
+        Text(record.request.queue + " · " + tr("Recover sheets…")).font(.headline)
+        if let job = jobs.history.first(where: { $0.attemptID == record.activeAttempt?.id }) {
+          Text(job.status)
+        }
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            switch jobs.continuationAction {
+            case .wait:
+              Text(
+                tr("Check the original queue. All earlier jobs must have ended before recovery."))
+            case .inspect(let pass, let attempt):
+              CheckpointEntry(record: record, files: pending.files, pass: pass) { check in
+                jobs.proceed(.confirm(check), from: record)
+              }.id(attempt)
+            case .send(let work):
+              instructions(record, pending.files, work)
+              Toggle(tr("I checked the paper, pickup order and orientation."), isOn: $verified)
+              Button(
+                work.repair == nil ? tr("Print remaining sheets") : tr("Print replacement side")
+              ) {
+                jobs.proceed(.send(work), from: record)
+              }.disabled(!verified).buttonStyle(.borderedProminent)
+            case .accept(let sheet, let attempt):
+              FrozenSheet(record: record, files: pending.files, sheet: sheet)
+              Text(tr("Check both sides. Keep the replacement separate until final assembly."))
+              HStack {
+                Button(tr("Both sides correct")) {
+                  jobs.proceed(.review(attempt, good: true), from: record)
+                }
+                Button(tr("Isolated as waste · Start again")) {
+                  jobs.proceed(.review(attempt, good: false), from: record)
+                }
+              }
+            case .assemble:
+              Text(
+                tr(
+                  "Place each later batch on top of the previous output. Keep the first page facing up."
+                ))
+              if !record.isolated.isEmpty {
+                Text(
+                  tr(
+                    "Insert replacements in the order shown, counting from the top of the finished stack."
+                  ))
+                ForEach(
+                  record.isolated.sorted {
+                    (record.position($0, .second) ?? 0) > (record.position($1, .second) ?? 0)
+                  }, id: \.self
+                ) { sheet in
+                  Text(record.sheetLabel(sheet))
+                }
+              }
+              Text(tr("Verify all %@ sheets before clearing the recovery files.", record.pages))
+              Button(tr("Stack verified")) {
+                jobs.proceed(.assembled, from: record)
+              }.buttonStyle(.borderedProminent)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+        if !owner.error.isEmpty { Text(owner.error).foregroundStyle(.red).lineLimit(3) }
+        Divider()
+        HStack {
+          Button(tr("Refresh Queue")) { Task { await jobs.refreshJobs(manual: true) } }
+          if jobs.checkingJobs || owner.busy { ProgressView().controlSize(.small) }
+          Spacer()
+          Button(tr("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+      }
+    }.frame(width: 560, height: 510).padding(20).monospacedDigit()
+      .disabled(owner.busy || jobs.checkingJobs)
+      .onChange(of: jobs.continuationAction) { _, _ in verified = false }
+      .onChange(of: owner.back?.taskID) { _, id in if id != task { dismiss() } }
+  }
+
+  @ViewBuilder private func instructions(
+    _ record: RecoveryStore.Record, _ files: PrintFiles, _ work: RecoveryStore.Work
+  ) -> some View {
+    Text(work.pass.label).font(.headline)
+    if let sheet = work.repair {
+      Text(tr("Replacement sheet")).bold()
+      FrozenSheet(record: record, files: files, sheet: sheet)
+      if work.pass == .first {
+        Text(
+          tr(
+            "Set the main stack aside. Discard any failed replacement. Load one new sheet, even for a blank side."
+          ))
+      } else {
+        if let attempt = record.activeAttempt {
+          Button(tr("First side unusable · Isolate and start again")) {
+            owner.jobs.proceed(.review(attempt.id, good: false), from: record)
+          }
+        }
+        Text(tr("Reload only the replacement sheet."))
+        ReloadDiagram(direction: record.request.options.reloadDirection)
+      }
+    } else {
+      Text(record.nextLabel(work))
+      if work.pass == .first {
+        Text(
+          tr(
+            "Load fresh sheets. Stack later output on top of earlier output before turning the stack over."
+          ))
+      } else if record.latest(.second) == nil {
+        Text(
+          tr(
+            "Combine the first pass in output order, later batches on top. Leave replacements out.")
+        )
+        ReloadDiagram(direction: record.request.options.reloadDirection)
+      } else {
+        Text(
+          tr(
+            "Reload only the corresponding first-pass sheets in pickup order. Never substitute blank paper. Place new output on top."
+          ))
+      }
+      if !record.isolated.isEmpty {
+        Text(
+          tr(
+            "Keep rebuilt sheets separate. Skip original positions %@.",
+            record.isolated.compactMap { record.position($0, work.pass) }.sorted()
+              .map { String($0 + 1) }.joined(separator: ", ")))
+      }
+    }
+  }
+}
+
+private struct CheckpointEntry: View {
+  let record: RecoveryStore.Record
+  let files: PrintFiles
+  let pass: TrackedJob.Pass
+  let submit: (RecoveryStore.Checkpoint) -> Void
+  @State private var count = ""
+  @State private var damage = ""
+  @State private var kept = ""
+  @State private var verified = false
+
+  private func positions(_ text: String) -> [Int]? {
+    if text.isEmpty { return [] }
+    var result = [Int]()
+    for part in text.replacingOccurrences(of: "，", with: ",").split(
+      separator: ",", omittingEmptySubsequences: false)
+    {
+      guard let n = Int(part.trimmingCharacters(in: .whitespaces)), (1...record.pages).contains(n)
+      else { return nil }
+      result.append(n - 1)
+    }
+    return result
+  }
+
+  private var proposed: RecoveryStore.Checkpoint? {
+    guard let k = Int(count), let damaged = positions(damage), let good = positions(kept)
+    else { return nil }
+    return try? record.checkpoint(prefix: k, damaged: damaged, kept: good)
+  }
+
+  var body: some View {
+    Text(pass.label + " · " + tr("Original execution positions 1–%@", record.pages)).font(.headline)
+    Text(
+      tr(
+        "Count from the start of this pass, including earlier batches. Stop before a jam, partial sheet or gap. If unsure, stop here."
+      ))
+    if !record.isolated.isEmpty {
+      Text(
+        tr(
+          "Keep rebuilt sheets separate. Skip original positions %@.",
+          record.isolated.compactMap { record.position($0, pass) }.sorted()
+            .map { String($0 + 1) }.joined(separator: ", ")))
+    }
+    Text(tr("Verified through position %@–%@", record.prefix(pass), record.pages))
+    TextField(tr("Last verified position (0 if none)"), text: $count)
+    TextField(tr("Damaged positions, separated by commas (optional)"), text: $damage)
+    TextField(
+      tr("Verified good positions after damage, separated by commas (optional)"), text: $kept)
+    if let check = proposed {
+      preview(check)
+      Toggle(
+        tr(
+          "I verified the continuous output and orientation, isolated all waste and checked every listed position."
+        ), isOn: $verified)
+      Button(tr("Save checkpoint")) { submit(check) }
+        .buttonStyle(.borderedProminent).disabled(!verified)
+        .onChange(of: check) { _, _ in verified = false }
+        .onDisappear { verified = false }
+    } else {
+      Text(
+        tr(
+          "Enter valid original positions. No duplicates, overlap, unknown gaps or backward progress."
+        )
+      )
+      .foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private func preview(_ check: RecoveryStore.Checkpoint) -> some View {
+    let preview = previewRecord(check)
+    if let work = preview.remaining(pass) {
+      Text(preview.nextLabel(work)).bold()
+    } else {
+      Text(tr("No remaining sheets in this pass.")).bold()
+    }
+    LazyVStack(alignment: .leading) {
+      ForEach(check.isolated, id: \.self) { sheet in
+        FrozenSheet(record: record, files: files, sheet: sheet)
+      }
+    }
+  }
+
+  private func previewRecord(_ check: RecoveryStore.Checkpoint) -> RecoveryStore.Record {
+    var result = record
+    try? result.confirm(check)
+    return result
+  }
+}
+
+extension RecoveryStore.Record {
+  fileprivate func sheetLabel(_ id: DuplexPlanner.SheetID) -> String {
+    let index = position(id, .second) ?? 0
+    return tr(
+      "Copy %@ · File %@ · Sheet %@ · Final position %@", id.copy, id.document + 1,
+      id.number, pages - index)
+  }
+  fileprivate func nextLabel(_ work: RecoveryStore.Work) -> String {
+    let sheet = sheetID(work.first, work.pass)
+    let item = sheets[ordinal(work.first, work.pass) % sheets.count]
+    let face = work.pass == .first ? item.back : item.front
+    let content =
+      face.isPadding
+      ? tr("Blank padding")
+      : tr("Original pages in slot order") + " "
+        + face.cells.map { $0.map { String($0 + 1) } ?? "—" }.joined(separator: ", ")
+    var ranges = [String]()
+    var start = work.first
+    for end in work.excluded + [work.range.upperBound] {
+      if end > start { ranges.append(end == start + 1 ? String(end) : "\(start + 1)–\(end)") }
+      start = end + 1
+    }
+    return tr("Next position %@ · %@ sheets remaining", work.first + 1, work.count)
+      + "\n" + tr("Print positions · %@", ranges.joined(separator: ", "))
+      + "\n" + sheetLabel(sheet) + "\n" + content
+  }
+}
+
+private struct FrozenSheet: View {
+  let record: RecoveryStore.Record
+  let files: PrintFiles
+  let sheet: DuplexPlanner.SheetID
+
+  var body: some View {
+    HStack {
+      ForEach([TrackedJob.Pass.second, .first], id: \.self) { pass in
+        if let index = record.position(sheet, pass) {
+          VStack {
+            FrozenThumbnail(file: pass == .first ? files.front : files.back, index: index)
+            Text(pass == .first ? tr("Back") : tr("Front"))
+          }
+        }
+      }
+      Text(record.sheetLabel(sheet))
+    }
+  }
+}
+
+private struct FrozenThumbnail: View {
+  let file: URL
+  let index: Int
+  @State private var image: NSImage?
+  var body: some View {
+    ZStack {
+      Color.white
+      if let image {
+        Image(nsImage: image).resizable().scaledToFit()
+      } else {
+        ProgressView().controlSize(.small)
+      }
+    }.frame(width: 100, height: 120).shadow(radius: 1).task(id: index) {
+      image = nil
+      let result = await Task.detached(priority: .utility) { [file, index] in
+        let document = PDFDocument(url: file)
+        return withExtendedLifetime(document) {
+          document?.page(at: index)?.thumbnail(of: CGSize(width: 200, height: 240), for: .mediaBox)
+        }
+      }.value
+      if !Task.isCancelled { image = result }
     }
   }
 }

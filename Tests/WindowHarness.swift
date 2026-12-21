@@ -52,7 +52,7 @@ import SwiftUI
       do {
         try await run(pair, open: open)
         print(
-          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, stale review, mismatch, close and job manager"
+          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, stale review, mismatch, recovery guide, queue reservation, close and job manager"
         )
         fflush(stdout)
         exit(0)
@@ -161,6 +161,22 @@ import SwiftUI
     q.jobs.setQuantityMismatch(false, task: task)
     q.reloadWindow = nil
     try await wait("return without submission") { center.attachedSheet == nil }
+    q.continuationWindow = .center
+    try await wait("recovery guide in job center") {
+      center.attachedSheet != nil && !q.jobs.checkingJobs
+    }
+    let frozen = try q.recovery.read()
+    let checkpoint = try frozen.checkpoint(prefix: 0, damaged: [0], kept: [1])
+    q.jobs.proceed(.confirm(checkpoint), from: frozen)
+    try await wait("isolated sheet saved without sending") {
+      q.jobs.continuing && center.attachedSheet != nil && !q.busy
+    }
+    q.continueSecondPass(task: task, manuallyVerified: true)
+    guard !q.busy, q.history.count == 1, q.recovery.exists,
+      !m.context.reservations.allows("Simulated", for: m.jobs)
+    else { throw Problem("Pending repair lost its queue reservation") }
+    q.continuationWindow = nil
+    try await wait("close recovery guide") { center.attachedSheet == nil }
     q.discardBack()
     center.performClose(nil)
     // Deliver the same URL callback as Launch Services on the main thread.

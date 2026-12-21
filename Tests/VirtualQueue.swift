@@ -21,6 +21,7 @@ import PDFKit
   let expected: [[Int?]] = [
     automatic, automatic, [1002, nil, 2, 1002, nil, 2], fronts, [2, nil, 1002, 2, nil, 1002],
     fronts,
+    [1002, nil, 2, 1002, nil, 2], [nil], [3], [2, 1002, nil, 2], [1001, 1, 1001, 3, 1],
   ]
   var sent = 0
   func spool(_ queue: String, _ file: URL, _ args: [String], _ attempt: UUID?) throws -> Int32 {
@@ -98,4 +99,38 @@ import PDFKit
     precondition(studio.back == nil && !studio.recovery.exists)
   }
   precondition(sent == 6)
+  // The receiver reports 107 aborted. Keep one sheet, replace the next
+  // (padding / page 3) on new stock, and exclude it in both main streams.
+  studio.corrections = FeedProfile(reverseFirst: false, rotateSecond: false)
+  try await submit(1, 107)
+  for number: Int32 in 107...111 {
+    guard let current = studio.history.first, current.number == number else {
+      throw Problem("Missing continuation packet \(number): \(studio.error)")
+    }
+    let response = QueueSnapshot.read([current])
+    precondition(response.states[printer.id]?[number] == (number == 107 ? .aborted : .completed))
+    studio.applyJobStates(response.states, to: [current.id])
+    let record = try studio.recovery.read()
+    switch studio.jobs.continuationAction {
+    case .inspect:
+      let check = try record.checkpoint(
+        prefix: number == 107 ? 1 : 6,
+        damaged: number == 107 ? [1] : [], kept: [])
+      studio.jobs.proceed(.confirm(check), from: record)
+    case .accept(_, let id):
+      studio.jobs.proceed(.review(id, good: true), from: record)
+    case .send: break
+    default: fatalError("Unexpected recovery decision")
+    }
+    let saved = try studio.recovery.read()
+    if number == 111 {
+      precondition(studio.jobs.continuationAction == .assemble)
+      studio.jobs.proceed(.assembled, from: saved)
+    } else {
+      guard case .send(let work) = studio.jobs.continuationAction else { fatalError() }
+      studio.jobs.proceed(.send(work), from: saved)
+      try await idle(studio)
+    }
+  }
+  precondition(sent == 11 && !studio.recovery.exists)
 }

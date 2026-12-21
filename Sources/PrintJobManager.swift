@@ -70,7 +70,58 @@ import Foundation
     if case .preparing = phase { return true }
     return false
   }
-  private var journal: RecoveryStore.Record?
+  @Published private(set) var journal: RecoveryStore.Record?
+  var continuing: Bool { journal?.checks != nil }
+
+  // A saved terminal state alone is insufficient after restart. Wait for
+  // every acknowledged attempt to be reconciled with the original queue.
+  var continuationAction: RecoveryStore.Action {
+    guard !damagedRecovery, !backConflict, let saved = journal,
+      saved.taskID == back?.taskID, !saved.terminal
+    else { return .wait }
+    for attempt in saved.attempts where attempt.result == .acknowledged {
+      guard attempt.state.terminal,
+        history.contains(where: { $0.attemptID == attempt.id && $0.state == attempt.state })
+      else { return .wait }
+    }
+    return saved.action
+  }
+
+  enum Decision {
+    case confirm(RecoveryStore.Checkpoint)
+    case send(RecoveryStore.Work)
+    case review(UUID, good: Bool)
+    case assembled
+  }
+
+  func proceed(_ decision: Decision, from snapshot: RecoveryStore.Record) {
+    guard !busy, !checkingJobs, let pending = back, var saved = journal,
+      saved.sameRevision(as: snapshot), continuationAction != .wait
+    else { return }
+    do {
+      switch decision {
+      case .confirm(let check):
+        try saved.confirm(check)
+      case .send(let work):
+        guard saved.action == .send(work) else { return }
+        dispatch(pending, pass: work.pass, work: work)
+        return
+      case .review(let id, let good):
+        try saved.reviewRepair(id, good: good)
+      case .assembled:
+        guard saved.action == .assemble else { return }
+        saved.stage = .completed
+      }
+      try persist(&saved)
+      error = ""
+      if saved.terminal {
+        try release()
+        note = tr("Stack verified")
+      }
+    } catch let block as SubmissionBlock { error = block.localizedDescription } catch {
+      failedRecovery(error)
+    }
+  }
   fileprivate var reservedQueue: String? { back?.request.queue ?? phase.queue }
   private struct Prepared {
     let files: PrintFiles
@@ -129,6 +180,7 @@ import Foundation
       queue: record.request.queue, number: attempt?.number ?? 0,
       pass: attempt?.pass ?? .first, taskID: record.taskID, attemptID: attempt?.id,
       deviceID: record.request.identity)
+    job.replacement = attempt?.repair != nil
     // Re-read acknowledged jobs, even if the saved state was terminal.
     job.state = attempt == nil ? .prepared : attempt?.number == nil ? .unknown : .submitted
     if latest { job.retry = RetryData(request: record.request, files: files) }
@@ -225,6 +277,10 @@ import Foundation
         guard pending == task, job.attemptID != nil, !damagedRecovery, !backConflict else {
           return false
         }
+        if continuing {
+          return manual || job.polling
+            || (job.number > 0 && journal?.activeAttempt?.state.terminal == false)
+        }
         if job.number == 0 && journal?.latest(job.pass)?.id != job.attemptID { return false }
         return manual || job.polling || (job.id == back?.frontID && backJobID != nil)
       }
@@ -240,7 +296,9 @@ import Foundation
     } catch is CancellationError { return } catch {
       if manual {
         self.error = error.localizedDescription
-        if let id = back?.frontID, pending == back?.taskID, frontJob?.state == .completed {
+        if continuing {
+          applyJobStates([:], to: Set(active.map(\.id)), recheck: true)
+        } else if let id = back?.frontID, pending == back?.taskID, frontJob?.state == .completed {
           applyJobStates([:], to: [id], recheck: true)
         }
       }
@@ -275,7 +333,7 @@ import Foundation
           return
         }
         history[i].number = number
-        if job.pass == .second {
+        if job.pass == .second && saved.attempts[index].repair == nil {
           backJobID = job.id
           uncertainBack = false
         }
@@ -300,6 +358,30 @@ import Foundation
       guard task == back?.taskID, let attempt = job.attemptID, !damagedRecovery, !backConflict,
         let index = saved?.attempts.firstIndex(where: { $0.id == attempt })
       else { continue }
+      if let record = saved, record.checks != nil {
+        guard record.attempts[index].result == .acknowledged else { continue }
+        let old = record.attempts[index]
+        // Once a physical decision depends on a terminal report, never
+        // rewrite that evidence. Missing status locks the guide until a
+        // fresh read; a contradictory report freezes the entire task.
+        if old.state.terminal {
+          if let state, state != .unknown, state != old.state {
+            markConflict()
+            return
+          }
+          history[i].state = state ?? .unknown
+          if history[i].state == .unknown, case .submitting(_, _, _, let gate) = phase {
+            _ = gate.cancelBeforeSend()
+          }
+        } else {
+          history[i].update(state)
+          if old.state != history[i].state {
+            saved?.attempts[index].state = history[i].state
+            changed = true
+          }
+        }
+        continue
+      }
       if saved?.latest(job.pass)?.id != attempt {
         if let state, state != .unknown && state != .aborted && state != .canceled {
           markConflict()
@@ -326,6 +408,12 @@ import Foundation
       }
     }
     guard let front = frontJob, var record = saved, !backConflict, !damagedRecovery else { return }
+    if record.checks != nil {
+      if changed {
+        do { try persist(&record) } catch { failedRecovery(error) }
+      }
+      return
+    }
     if ids.contains(front.id), !front.state.allowsBack,
       front.state != .submitted && front.state != .prepared
     {
@@ -386,7 +474,7 @@ import Foundation
   }
 
   func canRetry(_ job: TrackedJob) -> Bool {
-    guard job.canRetry, !backConflict, !damagedRecovery else { return false }
+    guard !continuing, job.canRetry, !backConflict, !damagedRecovery else { return false }
     guard let pending = back else { return job.taskID == nil }
     guard !pending.paused, !checkingJobs, job.taskID == pending.taskID else { return false }
     if job.pass == .second { return job.id == backJobID && frontJob?.state == .completed }
@@ -420,7 +508,8 @@ import Foundation
   }
 
   func setQuantityMismatch(_ paused: Bool, task: UUID) {
-    guard let pending = back, pending.taskID == task, !busy, !backConflict, !damagedRecovery,
+    guard !continuing, let pending = back, pending.taskID == task, !busy, !backConflict,
+      !damagedRecovery,
       backJobID == nil, pending.paused != paused, var saved = journal
     else { return }
     if paused { back?.paused = true }
@@ -432,7 +521,7 @@ import Foundation
   }
 
   func submitBack() {
-    guard !busy, !damagedRecovery, let pending = back, backJobID == nil,
+    guard !continuing, !busy, !damagedRecovery, let pending = back, backJobID == nil,
       frontJob?.state.allowsBack == true
     else { return }
     dispatch(pending, pass: .second, verified: true)
@@ -521,16 +610,17 @@ import Foundation
 
   private func dispatch(
     _ pending: PendingBack, pass: TrackedJob.Pass, retrying previous: UUID? = nil,
-    verified: Bool = false
+    verified: Bool = false, work: RecoveryStore.Work? = nil
   ) {
     guard !backConflict, !pending.paused, !checkingJobs, !damagedRecovery else { return }
-    let gate = BackDispatch(attempt: UUID(), prior: journal?.attempts ?? [])
+    let gate = BackDispatch(
+      attempt: UUID(), prior: journal?.attempts ?? [], requireAll: work != nil)
     guard reserve(.submitting(pending.request.queue, pending.taskID, pass, gate)) else { return }
     Task {
       defer { finishSubmission() }
       do {
         try await sendPass(
-          pending.files, pass: pass, gate: gate, previous: previous, verified: verified)
+          pending.files, pass: pass, gate: gate, previous: previous, verified: verified, work: work)
       } catch {
         if (error as? SubmissionBlock) != .canceled { self.error = error.localizedDescription }
       }
@@ -538,10 +628,11 @@ import Foundation
   }
 
   // This is the only path to the transport for a two-pass job, including a
-  // restored ready task and whole-pass retries. Persist intent before I/O.
+  // restored tasks, whole-pass retries, continuations and single-sheet repairs.
   private func sendPass(
     _ files: PrintFiles, pass: TrackedJob.Pass, gate: BackDispatch,
-    previous: UUID? = nil, verified: Bool = false, originals: [Source]? = nil
+    previous: UUID? = nil, verified: Bool = false, originals: [Source]? = nil,
+    work: RecoveryStore.Work? = nil
   ) async throws {
     guard let original = journal, let attemptID = gate.attempt else {
       throw SubmissionBlock.changed
@@ -563,6 +654,15 @@ import Foundation
       if !(error is PrintSpaceError) { failedRecovery(error) }
       throw error
     }
+    let subset: PrintFiles?
+    if let work {
+      subset = try await Task.detached {
+        try work.extract(from: files, size: request.options.size, space: store.space)
+      }.value
+    } else {
+      subset = nil
+    }
+    defer { withExtendedLifetime(subset) {} }
     if let originals {
       try await Task.detached {
         for i in Set(original.sheets.map { $0.front.doc }) { try originals[i].verifyOriginal() }
@@ -572,22 +672,28 @@ import Foundation
       intent.latest(.first) == original.latest(.first),
       intent.latest(.second) == original.latest(.second),
       !intent.quantityMismatch, !intent.terminal,
-      pass == .first || (frontJob?.state.allowsBack == true && backJobID == previous)
+      work != nil || pass == .first || (frontJob?.state.allowsBack == true && backJobID == previous)
     else { throw SubmissionBlock.canceled }
     if let previous {
       guard let current = history.first(where: { $0.id == previous }), current.canRetry,
         current.attemptID == intent.latest(pass)?.id
       else { throw SubmissionBlock.canceled }
     }
-    try intent.begin(pass, id: attemptID, verified: verified)
+    if let work {
+      guard intent.sameRevision(as: original), continuationAction == .send(work)
+      else { throw SubmissionBlock.canceled }
+      try intent.begin(work, id: attemptID)
+    } else {
+      try intent.begin(pass, id: attemptID, verified: verified)
+    }
     do { try persist(&intent) } catch {
       if !(error is PrintSpaceError) { failedRecovery(error) }
       throw error
     }
     let send = service.sendFile
-    let url = pass == .first ? files.front : files.back
+    let url = subset?.front ?? (pass == .first ? files.front : files.back)
     note = tr("Submitting to CUPS…")
-    if pass == .second { uncertainBack = true }
+    if pass == .second && work?.repair == nil { uncertainBack = true }
     let number: Int32?
     let failure: Error?
     do {
@@ -624,8 +730,10 @@ import Foundation
       try updated.finish(attemptID, number: number)
       do { try persist(&updated) } catch { failedRecovery(error) }
     }
-    guard let attempt = updated.latest(pass) else { throw SubmissionBlock.changed }
-    let job = tracked(attempt, record: updated, files: files)
+    guard let attempt = updated.activeAttempt, attempt.id == attemptID else {
+      throw SubmissionBlock.changed
+    }
+    let job = tracked(attempt, record: updated, files: files, latest: attempt.repair == nil)
     if let previous, let index = history.firstIndex(where: { $0.id == previous }) {
       if history[index].state == .prepared {
         history.remove(at: index)
@@ -634,10 +742,12 @@ import Foundation
       }
     }
     history.insert(job, at: 0)
-    if pass == .first {
-      back = PendingBack(files: files, frontID: job.id, record: updated)
-    } else {
-      backJobID = number == nil ? nil : job.id
+    if attempt.repair == nil {
+      if pass == .first {
+        back = PendingBack(files: files, frontID: job.id, record: updated)
+      } else {
+        backJobID = number == nil ? nil : job.id
+      }
     }
     backConflict = updated.conflict
     uncertainBack = updated.sendingBack || updated.conflict

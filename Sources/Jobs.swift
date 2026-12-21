@@ -62,7 +62,9 @@ struct RenderedPair: Sendable {
 final class BackDispatch: @unchecked Sendable {
   let attempt: UUID?
   let prior: [RecoveryStore.Attempt]
-  init(attempt: UUID? = nil, prior: [RecoveryStore.Attempt] = []) {
+  let requireAll: Bool
+  init(attempt: UUID? = nil, prior: [RecoveryStore.Attempt] = [], requireAll: Bool = false) {
+    self.requireAll = requireAll
     self.attempt = attempt
     self.prior = prior
   }
@@ -87,7 +89,9 @@ final class BackDispatch: @unchecked Sendable {
         else { throw SubmissionBlock.replaced }
         if let state = states[number] {
           guard state == old.state && state.terminal else { throw SubmissionBlock.changed }
-        } else if old.state != .unknown && old.state != .aborted && old.state != .canceled {
+        } else if requireAll
+          || (old.state != .unknown && old.state != .aborted && old.state != .canceled)
+        {
           throw SubmissionBlock.changed
         }
       } else if !matches.isEmpty {
@@ -334,6 +338,7 @@ struct TrackedJob: Identifiable {
   var taskID: UUID?
   var attemptID: UUID?
   var deviceID: Data?
+  var replacement = false
   var detail: String?
   var reportedSheets: Int?
   var retry: RetryData?
@@ -358,7 +363,8 @@ struct TrackedJob: Identifiable {
     }
   }
   var status: String {
-    (number > 0 ? "#\(number) · " : "") + pass.label + " · " + state.label
+    (number > 0 ? "#\(number) · " : "") + (replacement ? tr("Replacement sheet") + " · " : "")
+      + pass.label + " · " + state.label
   }
 }
 

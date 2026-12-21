@@ -8,7 +8,7 @@ struct RecoveryStore {
   enum Owner: String, Codable { case main, quick }
   enum Stage: String, Codable {
     case ready, sendingFirst, trackingFirst, waitingReload, sendingSecond, trackingSecond
-    case interrupted, paused, conflict, completed, abandoned
+    case interrupted, paused, conflict, completed, abandoned, recovering, assembling
   }
 
   struct Attempt: Codable, Equatable {
@@ -16,6 +16,10 @@ struct RecoveryStore {
     let id: UUID
     let pass: TrackedJob.Pass
     let range: Range<Int>
+    // Sparse exceptions are absolute zero-based positions in the frozen PDF.
+    var excluded: [Int]?
+    var repair: DuplexPlanner.SheetID?
+    var rejected: Bool?
     var result = Result.intent
     var number: Int32?
     var state = JobState.unknown
@@ -43,11 +47,19 @@ struct RecoveryStore {
     var verifiedUnknownFirst = false
     var confirmedFirst = 0
     var confirmedSecond = 0
-    var repairs = [UUID]()
+    var repairs = [UUID]()  // final attempt IDs of physically accepted replacements
+    // Absent on the original v2 records, preserving their canonical checksums.
+    var checks: [Checkpoint]?
     fileprivate var checksum: Data?
 
+    func sameRevision(as other: Record) -> Bool {
+      taskID == other.taskID && checksum == other.checksum
+    }
+
     func latest(_ pass: TrackedJob.Pass) -> Attempt? {
-      attempts.last { $0.pass == pass && ($0.result == .intent || $0.result == .acknowledged) }
+      attempts.last {
+        $0.repair == nil && $0.pass == pass && ($0.result == .intent || $0.result == .acknowledged)
+      }
     }
     var front: Int32 { latest(.first)?.number ?? 0 }
     var backNumber: Int32? { latest(.second)?.number }
@@ -58,6 +70,13 @@ struct RecoveryStore {
       if stage == .abandoned { return .abandoned }
       if conflict { return .conflict }
       if quantityMismatch { return .paused }
+      if checks != nil {
+        if stage == .completed && action == .assemble { return .completed }
+        if let last = activeAttempt, last.result == .intent {
+          return last.pass == .first ? .sendingFirst : .sendingSecond
+        }
+        return action == .assemble ? .assembling : .recovering
+      }
       guard let first = latest(.first) else { return .ready }
       if let second = latest(.second) {
         if second.result == .intent { return .sendingSecond }
@@ -80,7 +99,7 @@ struct RecoveryStore {
     // An unknown second submission can only be superseded after the user has
     // explicitly checked the original queue and ruled out delivery.
     mutating func begin(_ pass: TrackedJob.Pass, id: UUID, verified: Bool = false) throws {
-      guard !terminal, !conflict, !quantityMismatch, repairs.isEmpty else {
+      guard !terminal, !conflict, !quantityMismatch, checks == nil, repairs.isEmpty else {
         throw SubmissionBlock.changed
       }
       let previous = latest(pass)
@@ -150,18 +169,13 @@ struct RecoveryStore {
 
     func validateLog() throws {
       guard stage == currentStage, (0...pages).contains(confirmedFirst),
-        (0...pages).contains(confirmedSecond), repairs.isEmpty,
+        (0...pages).contains(confirmedSecond), pages > 0,
         Set(attempts.map(\.id)).count == attempts.count,
         firstDigest.count == 32, secondDigest.count == 32
       else { throw CocoaError(.fileReadCorruptFile) }
       var numbers = Set<Int32>()
-      var liveFirst: Attempt?
-      var liveSecond: Attempt?
-      var hasSecond = false
       for attempt in attempts {
-        guard attempt.range == 0..<pages, attempt.pass == .first || attempt.pass == .second,
-          attempt.pass == .first ? !hasSecond : liveFirst != nil,
-          (attempt.result == .acknowledged) == (attempt.number != nil),
+        guard (attempt.result == .acknowledged) == (attempt.number != nil),
           attempt.result == .acknowledged || attempt.state == .unknown,
           attempt.state != .prepared
         else { throw CocoaError(.fileReadCorruptFile) }
@@ -170,6 +184,20 @@ struct RecoveryStore {
             throw CocoaError(.fileReadCorruptFile)
           }
         }
+      }
+      if checks != nil {
+        try validateContinuation()
+        return
+      }
+      guard repairs.isEmpty, confirmedSecond == 0 else { throw CocoaError(.fileReadCorruptFile) }
+      var liveFirst: Attempt?
+      var liveSecond: Attempt?
+      var hasSecond = false
+      for attempt in attempts {
+        guard attempt.range == 0..<pages, attempt.pass == .first || attempt.pass == .second,
+          attempt.pass == .first ? !hasSecond : liveFirst != nil,
+          attempt.excluded == nil, attempt.repair == nil, attempt.rejected == nil
+        else { throw CocoaError(.fileReadCorruptFile) }
         if attempt.pass == .second { hasSecond = true }
         if attempt.result == .blocked || attempt.result == .ruledOut { continue }
         let prior = attempt.pass == .first ? liveFirst : liveSecond

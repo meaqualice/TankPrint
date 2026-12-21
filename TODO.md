@@ -1,6 +1,10 @@
 # TankPrint 持续优化清单
 
-**v0.7.0 双面打印重写**　[设计规范](docs/duplex-v0.7.0.md) · [双语发布说明](docs/releases/v0.7.0.md)。[v0.7.0 正式版](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 已发布。发布范围内 17 项均已验收。[P5 与 T12](#p5-断点续打与损坏纸重建) 已完成无纸验收，纳入 [v0.7.1](docs/releases/v0.7.1.md)。v0.7.0 安装包仍只支持整趟重试。升级前先用旧版完成待处理任务，v1 不能续打。
+**最新稳定版 [TankPrint v0.7.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) · 构建号 14 · 2026-12-21**　[中英文发布说明](docs/releases/v0.7.1.md) · [发布与校验记录](#v071-正式发布与校验) · [双面打印设计规范](docs/duplex-v0.7.0.md)
+
+双面打印专项 P0～P7 已全部交付。[v0.7.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 完成当时发布范围内的 17 项验收，支持整趟重试。v0.7.1 正式交付 [P5 与 T12](#p5-断点续打与损坏纸重建)，支持两趟断点续打、损坏纸双面重建和重启恢复。项目剩余 4 项 P2 维护任务和 2 项外部验收。
+
+**升级提示**　v0.7.1 可读取 v0.7.0 的 v2 任务。保存断点后请用支持断点的版本完成。v1 记录无法续打或转换，从 v0.6.x 或更早版本升级前请先用旧版完成待处理的手动双面任务。
 
 ## 既有维护清单
 
@@ -15,7 +19,7 @@
 
 ## v0.7.0 双面打印专项
 
-**进度　8 个阶段均已通过，P5 为发布后补充。** 每阶段完成实现、补齐回归并取得验收证据后再勾选。记录提交、执行命令、结果、失败样例或种子和未验证范围。每阶段保留原有回归，变更旧断言时说明对应的新行为和替代测试。禁止连接实体打印机提交作业。
+**进度　8/8 个阶段已交付，T01～T18 已分两版完成软件验收。** 每阶段完成实现、补齐回归并取得验收证据后再勾选。记录提交、执行命令、结果、失败样例或种子和未验证范围。每阶段保留原有回归，变更旧断言时说明对应的新行为和替代测试。禁止连接实体打印机提交作业。
 
 | 阶段 | 依赖 | 核心交付 | [发布验收编号](docs/duplex-v0.7.0.md#发布验收) |
 | --- | --- | --- | --- |
@@ -24,9 +28,9 @@
 | [P2](#p2-多份展开补白与资源控制) | P1 | 两趟 PDF、提交参数与资源基线 | T06、T08、T16 |
 | [P3](#p3-设置确认与翻纸引导) | P1、P2 | 配置、打印确认与翻纸页面 | T07、T11 |
 | [P4](#p4-任务状态机与-v2-恢复) | P2、P3 | 冻结计划、两趟持久化、互斥与恢复 | T13、T14 |
-| [P5](#p5-断点续打与损坏纸重建) | P4 | 恢复向导和完整双面补打 | T12 已通过 |
+| [P5](#p5-断点续打与损坏纸重建) | P4 | 恢复向导和完整双面补打 | T12 已随 v0.7.1 发布 |
 | [P6](#p6-自动双面与特殊排版) | P1～P4 | 模式兼容、方向、预览与导出 | T04、T09、T10、T15 |
-| [P7](#p7-可视化全量回归与发布) | P0～P4、P6 | 轨迹回放、验收报告与发布产物 | T17、T18，汇总发布范围内的 17 项 |
+| [P7](#p7-可视化全量回归与发布) | P0～P4、P6 | 轨迹回放、验收报告与发布产物 | T17、T18，汇总 v0.7.0 发布范围内的 17 项 |
 
 ### P0 独立物理模拟器与验收基线
 
@@ -116,7 +120,7 @@
 
 ### P5 断点续打与损坏纸重建
 
-**已完成，2026-12-21。** [实现及回归 ed56493](https://github.com/meaqualice/TankPrint/commit/ed56493ad653ce2ca451a065a05392f4ee24a682) 基于发布后的主分支，保留正式版标签和安装包。依据[续打与补打规则](docs/duplex-v0.7.0.md#断点续打与损坏纸重建)。恢复操作均复用原任务的冻结映射和提交保护。
+**已随 [v0.7.1](#v071-正式发布与校验) 正式发布，2026-12-21。** [实现及回归 ed56493](https://github.com/meaqualice/TankPrint/commit/ed56493ad653ce2ca451a065a05392f4ee24a682) 遵循[续打与补打规则](docs/duplex-v0.7.0.md#断点续打与损坏纸重建)。恢复操作均复用原任务的冻结映射和提交保护。
 
 - [x] 在任一趟明确终止后允许用户确认连续正确的前 K 张，展示下一纸张及剩余范围。K 为 0、末尾、越界和多次中断分别处理。未知状态、半张和不连续缺口不得直接推算进度。
 - [x] 按执行位置生成剩余 PDF，持久化每次确认、尝试和重新合叠指引。第一趟补齐后再翻叠，第二趟续打后指导用户按顺序合并成品。
@@ -143,6 +147,8 @@
 
 ### P7 可视化、全量回归与发布
 
+以下清单保留 v0.7.0 的发布范围。v0.7.1 的发布与复验见[正式发布与校验](#v071-正式发布与校验)。
+
 依据[测试矩阵与工具](docs/duplex-v0.7.0.md#测试矩阵与工具)和[发布验收表](docs/duplex-v0.7.0.md#发布验收)。
 
 - [x] 在 `Tools/DuplexSimulator/` 实现离线 HTML 轨迹播放器。展示纸叠、两面、方向、每趟进度、错误位置及最终结果，支持选择样例、步进、回放翻面、跳白、卡纸和恢复。读取 Swift 轨迹，不重复实现生产算法，不随应用打包。
@@ -161,7 +167,7 @@
 | T04、T09、T15 | [拼版](Tests/WorkspaceCheck.swift)覆盖九种每面页数 × 两种方向 × 两种行列顺序、混合原稿、重复与非连续选页。[PDF 核验](Tests/DuplexLayoutCheck.swift)读取四角编码、页码和字头，比较普通预览与导出、执行预览与两趟 PDF。5/8 页小册子折后顺读，1/2 页小册子与 6/7 页横向六合一跨越手动单遍边界。横向和折页左侧短边先进，基础 0°，另测手动第二趟 180°，右侧进纸反例检出倒置。 |
 | T06～T08、T11、T16 | [资源测试](Tests/PrintResourcesCheck.swift)、[方向与安全](Tests/DuplexSafety.swift)和窗口回归验证 99 份、一次翻纸、无须翻纸、补白、纠错、张数异常及取消。<code>./Tests/benchmark.sh</code> 8 组准备及 3 组响应性检查均通过。600 dpi 手动 99 份渲染 32 面，写出 3,168 面，耗时 3.676 秒，临时峰值 30.4 MiB。万页 PDF 首预览 13.5 毫秒。阈值见[性能基线](docs/performance.md)。 |
 | T10 | [回环 IPP](Tests/VirtualQueue.swift)两文件 3+2 页、2 份。自动长短边各 1 个作业，设备份数 2。手动默认与双纠错各 2 个作业，设备份数 1。[接收器](Tests/virtual-queue.py)验证 6 份载荷的 SHA-256、请求参数、独立尝试名及作业查询。每份 PDF 均解码核对文件、页码、补白及方向。 |
-| T12 | 正式版发布时未纳入，见发布后补充的 [P5 无纸验收](#p5-断点续打与损坏纸重建)。播放器仍只模拟停机后原位继续进纸。 |
+| T12 | v0.7.0 未纳入，v0.7.1 已通过 [P5 无纸验收](#p5-断点续打与损坏纸重建)。播放器仍只模拟停机后原位继续进纸。 |
 | T13、T14 | [恢复](Tests/DuplexRecoveryCheck.swift)、[工作流](Tests/Workflow.swift)和[窗口隔离](Tests/SessionBoundaries.swift)覆盖未知状态、重复提交、损坏、v1 拒发、重启与清理。 |
 | T17 | <code>./build.sh test</code> 输出 94 条 PASS，含简中和英文各 404 条字符串。<code>./Tests/window-smoke.sh</code>、<code>./build.sh</code> 和严格签名检查通过。[离线播放器](Tools/DuplexSimulator/)经 Chrome 离线加载与脚本逐帧验证，53 条确定性轨迹、1,460 帧，20 组通过，33 个错误对照均检出。CI 的 <code>duplex-traces</code> 保存 Swift 轨迹和 HTML，包括跳白、卡纸及错误进纸边的首个差异。 |
 
@@ -173,6 +179,24 @@
 
 **外部检查**　[README 中的六项无纸检查](README.md#开发与测试)全部执行。Word 与 LibreOffice 各生成两页，批注正文 NOTE77 仅 Word 导出保留。只读队列和 CUPS、IPP 的单色、1200 dpi 及组合 Validate-Job 检查成功。发布前更新接口返回 v0.6.5。实体打印提交 0，实机跳白、翻纸、驱动转发、黑墨与物理分辨率、Intel 真机、全新安装及 Developer ID 签名公证未验收。
 
+### v0.7.1 正式发布与校验
+
+2026-12-21，[v0.7.1 正式版](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) 已公开并设为最新稳定版。版本号 0.7.1，构建号 14。标签指向[发布提交 2232c57](https://github.com/meaqualice/TankPrint/commit/2232c57026336357e50956aa8f2b6bc750f3c38a)。GitHub 发布正文与[中英文说明](docs/releases/v0.7.1.md)一致。
+
+| 检查项 | 验收结果 |
+| --- | --- |
+| 本地无纸回归 | `./build.sh test` 输出 97 条 PASS，简中和英文各校验 437 条文案。`./Tests/window-smoke.sh` 通过。两趟断点、1,584 张双趟损坏、回环 IPP 及性能基准详见 [P5 验收记录](#p5-断点续打与损坏纸重建)。 |
+| GitHub Actions | 同一提交的 [main CI](https://github.com/meaqualice/TankPrint/actions/runs/50726613900) 和 [v0.7.1 标签构建](https://github.com/meaqualice/TankPrint/actions/runs/50727425464) 均通过。两次均完成离线回归、纸路轨迹归档和模拟窗口测试。标签构建另核对版本与发布说明，生成并校验通用安装包后上传草稿。 |
+| 本地打包与下载复验 | 从发布提交独立导出源码运行 `./Tools/package.sh v0.7.1`。分别下载草稿和公开附件，运行 `./Tools/verify-release.sh <下载目录>`。三轮均通过 SHA-256、DMG 只读挂载、Applications 链接、隔离复制、arm64 与 x86_64 双架构及签名、版本与双语资源、播放器排除及 ZIP 与 DMG 内应用一致性检查。 |
+| 公开附件与更新 | 三个公开附件均与已校验的草稿逐字节一致，摘要与 GitHub 记录相符。两份安装包均通过[校验清单](https://github.com/meaqualice/TankPrint/releases/download/v0.7.1/SHA256SUMS.txt)复核。GitHub 最新稳定版接口和 `./build/update-check --live` 均返回 v0.7.1。 |
+
+| 公开附件 | SHA-256 |
+| --- | --- |
+| [TankPrint-0.7.1-macOS-universal.dmg](https://github.com/meaqualice/TankPrint/releases/download/v0.7.1/TankPrint-0.7.1-macOS-universal.dmg) | `d1d1b230939d91bb7b229d05a6b72797e36f71d8560929e2071205d23bdcfb69` |
+| [TankPrint-0.7.1-macOS-universal.zip](https://github.com/meaqualice/TankPrint/releases/download/v0.7.1/TankPrint-0.7.1-macOS-universal.zip) | `91a7007ec2fde0bce93316c7b462bbf3d174ab153e813d664aa813463323e167` |
+| [SHA256SUMS.txt](https://github.com/meaqualice/TankPrint/releases/download/v0.7.1/SHA256SUMS.txt) | `44b45ca3e3134ab16f2b6378c909a538248f089d13039217c65f6f63b444c698` |
+
+**验证边界**　全程无纸，实体打印作业提交 0。三组 CUPS Validate-Job 成功，设备直连 IPP 结果未知。实际走纸、跳白、耗墨、物理分辨率、Intel 真机和全新安装仍待验证。应用使用临时签名，未做 Developer ID 签名和 Apple 公证。
 
 ---
 

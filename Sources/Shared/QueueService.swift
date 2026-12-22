@@ -11,11 +11,11 @@ struct QueueService {
   let controlJob: (JobAction, TrackedJob) throws -> Void
 
   init(
-    diagnostics: QueueDiagnostics = .live,
-    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
+    diagnostics: QueueDiagnostics,
+    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot,
     send: ((Submission, URL) throws -> Int32)? = nil,
-    transport: PrintTransport = .live,
-    control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
+    transport: PrintTransport,
+    control: @escaping (JobAction, TrackedJob) throws -> Void
   ) {
     self.diagnostics = diagnostics
     // Never accept status from a replacement queue as proof of completion.
@@ -61,17 +61,6 @@ struct QueueDiagnostics: Sendable {
   let options: @Sendable (String, BlockOperation) throws -> String
   let pending: @Sendable (String, BlockOperation) throws -> String
   let ink: @Sendable (Printer, Submission) -> String
-
-  static let live = QueueDiagnostics(
-    options: { queue, operation in
-      try Spool.run("lpstat", ["-p", queue], operation: operation) + "\n"
-        + Spool.run("lpoptions", ["-p", queue, "-l"], operation: operation)
-    },
-    pending: { queue, operation in
-      let result = try Spool.run("lpstat", ["-o", queue], operation: operation)
-      return result.isEmpty ? tr("No pending jobs") : result
-    },
-    ink: { InkExperiment.run($0, $1) })
 }
 
 // Queue selection, stale-read rejection and capability revisions are per window.
@@ -204,36 +193,4 @@ struct QueueDiagnostics: Sendable {
       }
     }
   }
-}
-
-enum Spool {
-  static func run(_ executable: String, _ args: [String], operation: BlockOperation? = nil) throws
-    -> String
-  {
-    if operation?.isCancelled == true { throw CancellationError() }
-    let p = Process()
-    let pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/" + executable)
-    p.arguments = args
-    p.standardOutput = pipe
-    p.standardError = pipe
-    p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin"]
-    try p.run()
-    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-    timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
-    timer.setEventHandler {
-      if operation?.isCancelled == true && p.isRunning { p.terminate() }
-    }
-    timer.resume()
-    defer { timer.cancel() }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    if operation?.isCancelled == true { throw CancellationError() }
-    let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0 else {
-      throw Problem(text.isEmpty ? tr("Printing service unavailable") : text)
-    }
-    return text
-  }
-
 }

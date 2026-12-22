@@ -162,9 +162,15 @@ import Foundation
     error = (failure as? PrintSpaceError)?.localizedDescription ?? recoveryWarning
   }
   var recoveryWarning: String {
-    recovery.legacy
-      ? tr("Legacy job. Check the paper and system queue. Only local removal is available.")
-      : tr("Cannot verify the saved job. Check the paper and system queue before discarding.")
+    #if os(macOS)
+      recovery.legacy
+        ? tr("Legacy job. Check the paper and system queue. Only local removal is available.")
+        : tr("Cannot verify the saved job. Check the paper and system queue before discarding.")
+    #else
+      return AppLanguage.isEnglish
+        ? "Cannot verify the saved recovery record. Check printed sheets before discarding."
+        : "无法校验已保存的恢复记录。放弃前请先核对已出纸张。"
+    #endif
   }
 
   private func persist(_ record: inout RecoveryStore.Record) throws {
@@ -600,12 +606,22 @@ import Foundation
 
   private func single(_ data: RetryData, pass: TrackedJob.Pass) async throws {
     let send = service.sendFile
-    note = tr("Submitting to CUPS…")
+    #if os(macOS)
+      note = tr("Submitting to CUPS…")
+    #else
+      note = AppLanguage.isEnglish ? "Submitting to AirPrint…" : "正在提交至 AirPrint…"
+    #endif
     try recovery.space.require(data.files.folder)
     let number = try await Task.detached { try send(data.request, data.files.front, nil) }.value
     let job = TrackedJob(queue: data.request.queue, number: number, pass: pass, retry: data)
     history.insert(job, at: 0)
-    note = tr("Sent to print queue") + " #\(number)"
+    #if os(macOS)
+      note = tr("Sent to print queue") + " #\(number)"
+    #else
+      note = AppLanguage.isEnglish
+        ? "Sent to AirPrint. Visually confirm output."
+        : "已发送至 AirPrint，请肉眼确认出纸"
+    #endif
   }
 
   private func dispatch(
@@ -692,7 +708,11 @@ import Foundation
     }
     let send = service.sendFile
     let url = subset?.front ?? (pass == .first ? files.front : files.back)
-    note = tr("Submitting to CUPS…")
+    #if os(macOS)
+      note = tr("Submitting to CUPS…")
+    #else
+      note = AppLanguage.isEnglish ? "Submitting to AirPrint…" : "正在提交至 AirPrint…"
+    #endif
     if pass == .second && work?.repair == nil { uncertainBack = true }
     let number: Int32?
     let failure: Error?
@@ -760,6 +780,12 @@ import Foundation
       note = tr("Submission failed. Check the print queue before retrying.")
       throw failure
     }
-    note = tr("Sent to print queue") + " #\(job.number)"
+    #if os(macOS)
+      note = tr("Sent to print queue") + " #\(job.number)"
+    #else
+      note = AppLanguage.isEnglish
+        ? "Sent to AirPrint. Visually confirm output."
+        : "已发送至 AirPrint，请肉眼确认出纸"
+    #endif
   }
 }

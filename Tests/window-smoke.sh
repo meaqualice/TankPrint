@@ -15,7 +15,7 @@ plutil -remove CFBundleDocumentTypes "$plist"
 bin="$app/Contents/MacOS/TankPrintWindowTest"
 xcrun swiftc -D TANKPRINT_WINDOW_TEST -parse-as-library -swift-version 5 \
   -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$PWD/build/modules" \
-  -import-objc-header Sources/Printing.h Sources/*.swift Tests/WindowHarness.swift -lcups -o "$bin"
+  -import-objc-header Sources/macOS/Printing.h Sources/Shared/*.swift Sources/macOS/*.swift Tests/WindowHarness.swift -lcups -o "$bin"
 codesign --force --sign - "$app"
 python3 - "$app" "$dir" <<'PY'
 import pathlib, subprocess, sys

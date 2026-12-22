@@ -61,9 +61,7 @@ struct PrintSpace: Sendable {
       guard parent.path != path.path else { throw PrintSpaceError.unavailable }
       path = parent
     }
-    guard
-      let bytes = try path.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-        .volumeAvailableCapacity
+    guard let bytes = try Platform.availableDiskCapacity(at: path)
     else { throw PrintSpaceError.unavailable }
     return bytes
   }

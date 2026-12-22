@@ -231,9 +231,15 @@ struct RecoveryStore {
     }
   }
 
-  static let live = RecoveryStore(
-    folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("local.tankprint.desktop/Pending"))
+  #if os(macOS)
+    static let live = RecoveryStore(
+      folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("local.tankprint.desktop/Pending"))
+  #else
+    static let live = RecoveryStore(
+      folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Pending"))
+  #endif
   let folder: URL
   var space = PrintSpace()
   var owner: Owner = .main

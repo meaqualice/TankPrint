@@ -1,5 +1,12 @@
 # 更新日志
 
+## [0.7.2](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.2) · 2026-12-22
+
+- **共享核心与平台分层（M1）**：将 `Sources/` 拆分为 `Sources/Shared/` 与 `Sources/macOS/`，保持 macOS 原有行为与全部回归测试通过，并在 `./build.sh test` 中加入共享核心独立类型检查门禁。
+- **原生 iPadOS 17+ 支持（M2 + M3）**：新增 `Sources/iPadOS/` 与 `TankPrintiPad.xcodeproj`，支持文件选择器、拖拽与 Open-in 导入、DOCX 导出 PDF 引导、拼版/小册子/预览、PDF 导出、预设 JSON 互通、锁定 `UIPrinter` 的 AirPrint 打印、肉眼出纸确认、T12 断点续打/损坏纸重建和内置诊断日志导出。
+- **实机 AirPrint 手动双面修正**：针对声明 `output-bin=face-up` 的喷墨设备增加 AirPrint 自动倒序补偿（按打印机 URL 记忆，默认开启），并在 iPad 真机上验收通过。另记录 iPadOS Wi-Fi「限制 IP 地址追踪」可能导致 AirPrint 连接超时的排查提示。
+- **许可证变更**：许可证由 `GPL-3.0-only` 更改为 **MIT + NO CLAUDE License (`MITNC-1.0`)**（`LicenseRef-MITNC-1.0`，禁止 Anthropic 及 Claude 相关主体使用；属源码可用许可，非 OSI 开源许可）。详见[中英文发布说明](docs/releases/v0.7.2.md)。
+
 ## [0.7.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) · 2026-12-21
 
 - 手动双面支持按两趟的原执行位置续打，保留已核实的好纸。损坏纸用新纸独立重建两面，按成品位置插回。支持重启后继续核对，详见 [P5 无纸验收](TODO.md#p5-断点续打与损坏纸重建)。

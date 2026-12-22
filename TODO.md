@@ -1,6 +1,6 @@
 # TankPrint 持续优化清单
 
-**最新稳定版 [TankPrint v0.7.1](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.1) · 构建号 14 · 2026-12-21**　[中英文发布说明](docs/releases/v0.7.1.md) · [发布与校验记录](#v071-正式发布与校验) · [双面打印设计规范](docs/duplex-v0.7.0.md)
+**最新稳定版 [TankPrint v0.7.2](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.2) · 构建号 15 · 2026-12-22**　[中英文发布说明](docs/releases/v0.7.2.md) · [iPadOS 规划与实机记录](docs/ipados-v1-plan.md) · [双面打印设计规范](docs/duplex-v0.7.0.md)
 
 双面打印专项 P0～P7 已全部交付。[v0.7.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 完成当时发布范围内的 17 项验收，支持整趟重试。v0.7.1 正式交付 [P5 与 T12](#p5-断点续打与损坏纸重建)，支持两趟断点续打、损坏纸双面重建和重启恢复。项目剩余 4 项 P2 维护任务和 2 项外部验收。
 

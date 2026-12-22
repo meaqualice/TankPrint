@@ -69,16 +69,6 @@ final class BackDispatch: @unchecked Sendable {
     self.prior = prior
   }
 
-  // Production-only last look after device inspection. A reused number or
-  // newly visible unacknowledged job must never authorize another send.
-  func checkPriorJobs(_ queue: String) throws {
-    guard !prior.isEmpty else { return }
-    var titles = [Int32: String]()
-    let states = JobState.scan(queue) { titles[$0] = $1 }
-    guard cupsLastError().rawValue < 0x400 else { throw SubmissionBlock.unavailable }
-    try validatePriorJobs(titles: titles, states: states)
-  }
-
   func validatePriorJobs(titles: [Int32: String], states: [Int32: JobState]) throws {
     for old in prior where old.result != .blocked {
       let expected = "TankPrint-" + old.id.uuidString
@@ -143,16 +133,22 @@ struct PendingBack {
   }
 }
 
-// All these failures occur before cupsPrintFile2. They must never create
+// All these failures occur before spooling. They must never create
 // an unacknowledged job or consume an existing retry.
 enum SubmissionBlock: LocalizedError {
   case unavailable, replaced, unknown, refused, unsupported, changed, canceled
   var errorDescription: String? {
     switch self {
     case .unavailable:
-      return tr(
-        "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
-      )
+      #if os(macOS)
+        return tr(
+          "This queue is missing, paused or not accepting jobs. Check Printers & Scanners in System Settings."
+        )
+      #else
+        return AppLanguage.isEnglish
+          ? "The selected AirPrint printer is offline or unreachable. Check Wi-Fi and confirm the printer again."
+          : "所选 AirPrint 打印机离线或无法连接。请检查 Wi-Fi 并重新确认打印机。"
+      #endif
     case .replaced:
       return tr(
         "The queue identity changed or cannot be verified. Check the printer and start a new job.")
@@ -175,10 +171,7 @@ struct PrintTransport {
   let inspect: (Printer) -> (DeviceState, PrinterCapabilities)
   let spool: (String, URL, [String]) throws -> Int32
   var spoolAttempt: ((String, URL, [String], UUID) throws -> Int32)?
-  static let live = PrintTransport(
-    list: PrinterService.list, inspect: PrinterService.inspect,
-    spool: { try Submission.spool($0, $1, $2, connection: nil) },
-    spoolAttempt: { try Submission.spool($0, $1, $2, connection: nil, attempt: $3) })
+  var checkPriorJobs: ((String, BackDispatch) throws -> Void)? = nil
 }
 
 struct Submission: Codable, Equatable {
@@ -246,32 +239,13 @@ struct Submission: Codable, Equatable {
     let fresh = try checkedArguments(current)
     // Inspection can block on network I/O. Recheck identity and the cancel gate
     // after it, before the only call that can create a job.
-    if transport.spoolAttempt != nil { try gate?.checkPriorJobs(queue) }
+    if transport.spoolAttempt != nil, let gate { try transport.checkPriorJobs?(queue, gate) }
     _ = try destination()
     guard gate?.begin() != false else { throw SubmissionBlock.canceled }
     if let attempt = gate?.attempt, let spool = transport.spoolAttempt {
       return try spool(queue, file, fresh, attempt)
     }
     return try transport.spool(queue, file, fresh)
-  }
-
-  static func spool(
-    _ queue: String, _ file: URL, _ arguments: [String], connection: OpaquePointer?,
-    attempt: UUID? = nil
-  )
-    throws -> Int32
-  {
-    var opts: UnsafeMutablePointer<cups_option_t>?
-    var count: Int32 = 0
-    defer { cupsFreeOptions(count, opts) }
-    for arg in arguments {
-      let pair = arg.split(separator: "=", maxSplits: 1)
-      count = cupsAddOption(String(pair[0]), String(pair[1]), count, &opts)
-    }
-    let title = attempt.map { "TankPrint-" + $0.uuidString } ?? "TankPrint"
-    let number = cupsPrintFile2(connection, queue, file.path, title, count, opts)
-    guard number > 0 else { throw Problem(String(cString: cupsLastErrorString())) }
-    return number
   }
 }
 
@@ -293,28 +267,14 @@ enum JobState: Int, Codable {
     case .stopped: return tr("Stopped")
     case .canceled: return tr("Canceled")
     case .aborted: return tr("Aborted")
-    case .completed: return tr("Completed by CUPS")
+    case .completed:
+      #if os(macOS)
+        return tr("Completed by CUPS")
+      #else
+        return AppLanguage.isEnglish ? "Output confirmed" : "已确认出纸"
+      #endif
     case .unknown: return tr("Status unavailable")
     }
-  }
-  static func read(_ queue: String) -> [Int32: JobState] {
-    scan(queue) { _, _ in }
-  }
-  static func scan(_ queue: String, report: (Int32, String) -> Void) -> [Int32: JobState] {
-    var jobs: UnsafeMutablePointer<cups_job_t>?
-    let count = cupsGetJobs2(nil, &jobs, queue, 1, CUPS_WHICHJOBS_ALL)
-    guard count > 0, let jobs else { return [:] }
-    defer { cupsFreeJobs(count, jobs) }
-    var states = [Int32: JobState]()
-    for i in 0..<Int(count) {
-      let job = jobs[i]
-      guard let dest = job.dest, String(cString: dest) == queue else { continue }
-      let name = job.title.map { String(cString: $0) } ?? ""
-      report(job.id, name)
-      guard name == "TankPrint" || name.hasPrefix("TankPrint-") else { continue }
-      states[job.id] = JobState(rawValue: Int(job.state.rawValue)) ?? .unknown
-    }
-    return states
   }
 }
 
@@ -382,20 +342,6 @@ enum JobAction: Hashable {
     case .cancel: return tr("Cancel Job")
     }
   }
-  func run(_ job: TrackedJob) throws {
-    let check = QueueSnapshot.read([job])
-    guard check.conflicts.isEmpty, let state = check.states[job.queue]?[job.number],
-      state.actions.contains(self)
-    else {
-      throw Problem(tr("Refresh the queue and check the job status."))
-    }
-    let target = "\(job.queue)-\(job.number)"
-    switch self {
-    case .hold, .resume:
-      _ = try Spool.run("lp", ["-i", target, "-H", self == .hold ? "hold" : "resume"])
-    case .cancel: _ = try Spool.run("cancel", [target])
-    }
-  }
 }
 extension JobState {
   var actions: [JobAction] {
@@ -429,25 +375,5 @@ struct QueueSnapshot {
     } else if job.number == 0, let number = found.first {
       recovered[job.id] = number
     }
-  }
-  static func read(_ jobs: [TrackedJob]) -> QueueSnapshot {
-    var snapshot = QueueSnapshot()
-    for queue in Set(jobs.map { $0.queue }) {
-      var titles = [Int32: String]()
-      snapshot.states[queue] = JobState.scan(queue) { titles[$0] = $1 }
-      for job in jobs where job.queue == queue { snapshot.match(job, titles: titles) }
-    }
-    for job in jobs {
-      guard let state = snapshot.states[job.queue]?[job.number],
-        job.pass == .first || job.pass == .second
-          || [.aborted, .stopped, .held, .canceled].contains(state)
-      else { continue }
-      var buffer = [CChar](repeating: 0, count: 1024)
-      var sheets: Int32 = -1
-      tp_job_detail(job.number, &buffer, buffer.count, &sheets)
-      if sheets >= 0 { snapshot.reportedSheets[job.id] = Int(sheets) }
-      if buffer[0] != 0 { snapshot.details[job.id] = String(cString: buffer) }
-    }
-    return snapshot
   }
 }

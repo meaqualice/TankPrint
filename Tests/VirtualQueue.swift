@@ -45,7 +45,8 @@ import PDFKit
   }
   let transport = PrintTransport(
     list: { [printer] }, inspect: { _ in (.ready, profile) },
-    spool: { try spool($0, $1, $2, nil) }, spoolAttempt: { try spool($0, $1, $2, $3) })
+    spool: { try spool($0, $1, $2, nil) }, spoolAttempt: { try spool($0, $1, $2, $3) },
+    checkPriorJobs: { try $1.checkPriorJobs($0) })
   let root = try PrintFiles()
   defer { withExtendedLifetime(root) {} }
   let suite = UUID().uuidString

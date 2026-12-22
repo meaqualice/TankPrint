@@ -9,6 +9,20 @@ struct WordReference {
   let engine: DocumentEngine
 }
 
+extension Source {
+  var word: WordReference? {
+    get { external?.payload as? WordReference }
+    set {
+      external = newValue.map { reference in
+        ExternalSource(
+          url: reference.url,
+          verify: { try WordConverter.shared.verify(reference) },
+          payload: reference)
+      }
+    }
+  }
+}
+
 struct WordResult {
   let pdf: Data
   let reference: WordReference

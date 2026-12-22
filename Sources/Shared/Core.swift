@@ -1,5 +1,5 @@
-import AppKit
 import CryptoKit
+import Foundation
 import PDFKit
 
 struct Problem: LocalizedError {
@@ -211,16 +211,22 @@ struct Preset: Codable, Identifiable, Equatable {
   ]
 }
 
+struct ExternalSource {
+  let url: URL
+  let verify: () throws -> Void
+  let payload: Any
+}
+
 struct Source: Identifiable {
   let id = UUID()
   let name: String
   let document: PDFDocument
-  var word: WordReference? = nil
+  var external: ExternalSource? = nil
   private var original: (URL, Data)?
-  var originalURL: URL? { word?.url ?? original?.0 }
+  var originalURL: URL? { external?.url ?? original?.0 }
   let drawLock = NSLock()
   func verifyOriginal() throws {
-    if let word { try WordConverter.shared.verify(word) }
+    if let external { try external.verify() }
     if let (url, digest) = original {
       let current = try Data(contentsOf: url, options: .mappedIfSafe)
       guard Data(SHA256.hash(data: current)) == digest else {
@@ -240,9 +246,7 @@ struct Source: Identifiable {
       let pdf = PDFDocument(data: data), pdf.pageCount > 0, !pdf.isLocked, pdf.allowsPrinting
     {
       document = pdf
-    } else if url.pathExtension.lowercased() != "pdf", let img = NSImage(data: data),
-      let p = PDFPage(image: img)
-    {
+    } else if url.pathExtension.lowercased() != "pdf", let p = Platform.imagePDFPage(from: data) {
       document = PDFDocument()
       document.insert(p, at: 0)
     } else {
@@ -313,8 +317,7 @@ enum Renderer {
   }
   static func checkSpace(_ url: URL) throws {
     let folder = url.deletingLastPathComponent()
-    let available = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-      .volumeAvailableCapacity
+    let available = try Platform.availableDiskCapacity(at: folder)
     if let available, available < 16 * 1024 * 1024 {
       throw Problem(tr("Low disk space. Free space and try again."))
     }
@@ -546,7 +549,7 @@ struct PDFExport {
       for index in Set(faces.map(\.doc)) {
         try checkCancellation()
         let source = docs[index]
-        if source.word != nil {
+        if source.external != nil {
           try source.verifyOriginal()
         } else if !useSnapshot {
           do { try source.verifyOriginal() } catch { throw Conflict.changed(source.name) }

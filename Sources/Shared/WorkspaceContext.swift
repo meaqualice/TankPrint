@@ -22,8 +22,8 @@ import Foundation
   @Published var language: AppLanguage {
     didSet { defaults.set(language.rawValue, forKey: AppLanguage.key) }
   }
-  @Published var engine: DocumentEngine {
-    didSet { defaults.set(engine.rawValue, forKey: "docxEngine") }
+  @Published var documentEngineID: String {
+    didSet { defaults.set(documentEngineID, forKey: "docxEngine") }
   }
   @Published var presets = Preset.standard {
     didSet { defaults.set(try? JSONEncoder().encode(presets), forKey: "presets") }
@@ -43,7 +43,7 @@ import Foundation
     defaults = d
     markedQueues = Set(d.stringArray(forKey: "markedPaddingQueues") ?? [])
     language = AppLanguage(rawValue: d.string(forKey: AppLanguage.key) ?? "") ?? .system
-    engine = DocumentEngine(rawValue: d.string(forKey: "docxEngine") ?? "") ?? .word
+    documentEngineID = d.string(forKey: "docxEngine") ?? "Microsoft Word"
     if let data = d.data(forKey: "presets"),
       let list = try? JSONDecoder().decode([Preset].self, from: data), !list.isEmpty,
       list.allSatisfy({ $0.settings.valid })

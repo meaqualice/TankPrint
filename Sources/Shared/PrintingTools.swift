@@ -210,7 +210,7 @@ struct Preflight {
       warnings.append(tr("Printable margins are unknown. Check the page edges."))
     }
     let selected = Dictionary(grouping: plan.faces, by: { $0.doc })
-    if selected.keys.contains(where: { docs[$0].word != nil }) {
+    if selected.keys.contains(where: { docs[$0].external != nil }) {
       warnings.append(tr("Check DOCX comments, revisions and page breaks in the preview."))
     }
     for id in selected.keys.sorted() {
@@ -271,68 +271,57 @@ enum TestCharts {
     ]
     for n in 1...(calibration ? 4 : 1) {
       c.beginPDFPage(nil)
-      NSGraphicsContext.saveGraphicsState()
-      NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
-      defer {
-        NSGraphicsContext.restoreGraphicsState()
-        c.endPDFPage()
-      }
-      func text(_ string: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat) {
-        (string as NSString).draw(
-          at: NSPoint(x: x, y: y),
-          withAttributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium),
-            .foregroundColor: NSColor.black,
-          ])
-      }
-      c.setFillColor(gray: 1, alpha: 1)
-      c.fill(box)
-      c.setFillColor(gray: 0, alpha: 1)
-      c.setStrokeColor(gray: 0, alpha: 1)
-      if calibration {
-        text("TANKPRINT   /   " + (n % 2 == 1 ? tr("Front sides") : tr("Back sides")), 58, 753, 18)
-        c.setLineWidth(10)
-        c.move(to: CGPoint(x: 298, y: 563))
-        c.addLine(to: CGPoint(x: 298, y: 703))
-        c.move(to: CGPoint(x: 247, y: 650))
-        c.addLine(to: CGPoint(x: 298, y: 703))
-        c.addLine(to: CGPoint(x: 349, y: 650))
-        c.strokePath()
-        text("\(n)", 211, 214, 280)
-        text(n < 3 ? "A   /   1 + 2" : "B   /   3 + 4", 167, 120, 30)
-        text(tr("TOP"), 270, 713, 22)
-      } else {
-        text("TANKPRINT   /   01", 48, 755, 28)
-        text(tr("Grayscale and fine detail"), 49, 716, 16)
-        for i in 0...10 {
-          let x = CGFloat(i) * 45 + 48
-          c.setFillColor(gray: CGFloat(i) / 10, alpha: 1)
-          c.fill(CGRect(x: x, y: 591, width: 45, height: 88))
-          text("\(i*10)%", x, 564, 12)
-        }
-        c.stroke(CGRect(x: 48, y: 591, width: 495, height: 88))
-        for (i, size) in [6, 8, 10, 12, 16].enumerated() {
-          text("\(size) pt   AaBb 0123456789   黑白打印测试", 48, 512 - CGFloat(i) * 32, CGFloat(size))
-        }
-        for (i, dpi) in [150, 300, 600, 1200].enumerated() {
-          let y = CGFloat(286 - i * 58)
-          text("1/\(dpi) in", 48, y + 30, 11)
-          c.setLineWidth(72 / CGFloat(dpi))
-          for j in 0..<100 {
-            let x = 48 + CGFloat(j) * 144 / CGFloat(dpi)
-            c.move(to: CGPoint(x: x, y: y))
-            c.addLine(to: CGPoint(x: x, y: y + 24))
-          }
-          c.strokePath()
-        }
+      defer { c.endPDFPage() }
+      Platform.withMonospacedText(in: c) { text in
+        c.setFillColor(gray: 1, alpha: 1)
+        c.fill(box)
         c.setFillColor(gray: 0, alpha: 1)
-        for (row, bits) in qr.enumerated() {
-          for col in 0..<31 where bits & (1 << (30 - col)) != 0 {
-            c.fill(CGRect(x: 345 + col * 5, y: 123 + (30 - row) * 5, width: 5, height: 5))
+        c.setStrokeColor(gray: 0, alpha: 1)
+        if calibration {
+          text("TANKPRINT   /   " + (n % 2 == 1 ? tr("Front sides") : tr("Back sides")), 58, 753, 18)
+          c.setLineWidth(10)
+          c.move(to: CGPoint(x: 298, y: 563))
+          c.addLine(to: CGPoint(x: 298, y: 703))
+          c.move(to: CGPoint(x: 247, y: 650))
+          c.addLine(to: CGPoint(x: 298, y: 703))
+          c.addLine(to: CGPoint(x: 349, y: 650))
+          c.strokePath()
+          text("\(n)", 211, 214, 280)
+          text(n < 3 ? "A   /   1 + 2" : "B   /   3 + 4", 167, 120, 30)
+          text(tr("TOP"), 270, 713, 22)
+        } else {
+          text("TANKPRINT   /   01", 48, 755, 28)
+          text(tr("Grayscale and fine detail"), 49, 716, 16)
+          for i in 0...10 {
+            let x = CGFloat(i) * 45 + 48
+            c.setFillColor(gray: CGFloat(i) / 10, alpha: 1)
+            c.fill(CGRect(x: x, y: 591, width: 45, height: 88))
+            text("\(i*10)%", x, 564, 12)
           }
+          c.stroke(CGRect(x: 48, y: 591, width: 495, height: 88))
+          for (i, size) in [6, 8, 10, 12, 16].enumerated() {
+            text("\(size) pt   AaBb 0123456789   黑白打印测试", 48, 512 - CGFloat(i) * 32, CGFloat(size))
+          }
+          for (i, dpi) in [150, 300, 600, 1200].enumerated() {
+            let y = CGFloat(286 - i * 58)
+            text("1/\(dpi) in", 48, y + 30, 11)
+            c.setLineWidth(72 / CGFloat(dpi))
+            for j in 0..<100 {
+              let x = 48 + CGFloat(j) * 144 / CGFloat(dpi)
+              c.move(to: CGPoint(x: x, y: y))
+              c.addLine(to: CGPoint(x: x, y: y + 24))
+            }
+            c.strokePath()
+          }
+          c.setFillColor(gray: 0, alpha: 1)
+          for (row, bits) in qr.enumerated() {
+            for col in 0..<31 where bits & (1 << (30 - col)) != 0 {
+              c.fill(CGRect(x: 345 + col * 5, y: 123 + (30 - row) * 5, width: 5, height: 5))
+            }
+          }
+          text("QR   /   01", 366, 83, 14)
+          text(tr("Nominal spacing at actual size. Visual inspection cannot prove DPI."), 48, 39, 10)
         }
-        text("QR   /   01", 366, 83, 14)
-        text(tr("Nominal spacing at actual size. Visual inspection cannot prove DPI."), 48, 39, 10)
       }
     }
     c.closePDF()
@@ -373,20 +362,5 @@ enum InkExperiment {
       lines.append(field + " · " + unknown)
     }
     return lines.joined(separator: "\n")
-  }
-  static func run(_ printer: Printer, _ request: Submission) -> String {
-    let dest = cupsGetNamedDest(nil, printer.id, nil)
-    defer { if let dest { cupsFreeDests(1, dest) } }
-    var offline = false
-    return report(printer, request) { mode, device in
-      guard let dest, !(device && offline),
-        let response = tp_query(dest, device ? 1 : 0, mode)
-      else {
-        if device { offline = true }
-        return tr("Unknown")
-      }
-      defer { ippDelete(response) }
-      return String(cString: ippErrorString(ippGetStatusCode(response)))
-    }
   }
 }

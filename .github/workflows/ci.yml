@@ -10,14 +10,14 @@ env:
   CUPS_SERVER: "127.0.0.1:1"
 jobs:
   ipad:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - name: Build iPadOS simulator and unsigned device app
         run: ./Tests/ipad-build.sh
   regression:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6

@@ -14,7 +14,7 @@ permissions:
 jobs:
   release:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       CUPS_SERVER: "127.0.0.1:1"

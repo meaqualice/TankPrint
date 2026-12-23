@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Run offline regression tests
+        id: offline
         run: ./build.sh test
       - name: Archive paper path evidence
         if: always()
@@ -36,10 +37,13 @@ jobs:
       - name: Exercise native windows and keyboard shortcuts with simulated queues
         run: ./Tests/window-smoke.sh
       - name: Build and verify the application
+        if: "!cancelled() && steps.offline.outcome == 'success'"
         run: ./build.sh
       - name: Check public releases (read only)
+        if: "!cancelled() && steps.offline.outcome == 'success'"
         run: ./build/update-check --live
       - name: Convert synthetic DOCX fixtures with LibreOffice
+        if: "!cancelled() && steps.offline.outcome == 'success'"
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |

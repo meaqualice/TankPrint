@@ -77,8 +77,9 @@ import SwiftUI
       let windows = NSApp.windows.filter(\.isVisible).map {
         "\($0.title) key=\($0.isKeyWindow) sheet=\($0.attachedSheet != nil)"
       }
+      let commands = printItems().map { "\($0.title) enabled=\($0.isEnabled)" }
       throw Problem(
-        "\(name) timed out. active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
+        "\(name) timed out. commands=\(commands), active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
       )
     }
     func key(_ text: String, _ code: UInt16, _ command: Bool, _ w: NSWindow) throws -> NSEvent {
@@ -92,6 +93,17 @@ import SwiftUI
           isARepeat: false, keyCode: code)
       else { throw Problem("No key window for key \(code)") }
       return event
+    }
+    func printItems() -> [NSMenuItem] {
+      let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+      var result = [NSMenuItem]()
+      for menu in menus where menu.items.contains(where: { $0.keyEquivalent == "p" }) {
+        menu.update()
+        result += menu.items.filter {
+          $0.keyEquivalent == "p" && $0.keyEquivalentModifierMask == .command && !$0.isHidden
+        }
+      }
+      return result
     }
     func checkPrint(_ target: NSWindow, _ owner: Studio, _ other: Studio) async throws {
       target.makeKeyAndOrderFront(nil)
@@ -107,8 +119,13 @@ import SwiftUI
         (target.isKeyWindow || (!NSApp.isActive && NSApp.orderedWindows.first === target))
           && owner.idle && !owner.readingCapabilities
       }
-      try await Task.sleep(for: .milliseconds(250))
-      NSApp.mainMenu?.update()
+      // A key window can be visible before the File menu has been validated.
+      // Dispatch a single real shortcut only once the target owns that menu.
+      try await wait("enable Command-P \(target.title)") {
+        owner.sceneWindow === target && owner.idle && !owner.readingCapabilities
+          && (target.isKeyWindow || (!NSApp.isActive && NSApp.orderedWindows.first === target))
+          && printItems().contains(where: { $0.isEnabled })
+      }
       guard NSApp.mainMenu?.performKeyEquivalent(with: try key("p", 35, true, target)) == true
       else {
         throw Problem("Command-P missing for \(target.title)")
@@ -183,9 +200,13 @@ import SwiftUI
     // This test app never registers itself as a PDF handler.
     NSApp.delegate?.application?(NSApp, open: [root.front])
     try await wait("open document") { q.total == 2 && m.total == 4 && q.idle }
-    try await checkPrint(main, m, q)
-    try await wait("reopen quick") { window("Quick Print") != nil }
+    // Finish the external open before switching back to the main window.
+    try await wait("reopen quick") {
+      guard let visible = window("Quick Print") else { return false }
+      return q.sceneWindow === visible && q.idle && !q.readingCapabilities
+    }
     let reopened = window("Quick Print")!
+    try await checkPrint(main, m, q)
     try await checkPrint(reopened, q, m)
     reopened.performClose(nil)
     try await wait("close quick") { !reopened.isVisible }

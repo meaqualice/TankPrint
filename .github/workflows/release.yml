@@ -18,7 +18,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       CUPS_SERVER: "127.0.0.1:1"
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -27,13 +27,6 @@ jobs:
         run: |
           test "$RELEASE_TAG" = "v$(plutil -extract CFBundleShortVersionString raw Info.plist)"
           test -s "docs/releases/$RELEASE_TAG.md"
-      - name: Require successful CI for the exact main commit before a manual release
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
-            --limit 1 --json conclusion --jq '.[0].conclusion')" = success
       - name: Run offline regression tests
         run: ./build.sh test
       - name: Archive paper path evidence
@@ -50,6 +43,20 @@ jobs:
         run: ./Tests/window-smoke.sh
       - name: Build and verify universal ZIP and DMG
         run: ./Tools/package.sh "$RELEASE_TAG"
+      - name: Require successful CI for the exact main commit before a manual release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          for attempt in {1..20}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion // "pending"')
+            if [[ "$result" != pending ]]; then break; fi
+            sleep 30
+          done
+          test "$result" = success
       - name: Create the manual release tag only after verification
         if: github.event_name == 'workflow_dispatch'
         env:

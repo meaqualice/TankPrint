@@ -3,20 +3,31 @@ import SwiftUI
 
 struct StudioCommands: Commands {
   let workspace: Workspace
+  // Command validation can happen before SwiftUI publishes the newly
+  // focused scene. Observe both sessions, including imports in Quick Print.
+  @ObservedObject private var main: Studio
+  @ObservedObject private var quick: Studio
+
+  init(workspace: Workspace) {
+    self.workspace = workspace
+    main = workspace.main
+    quick = workspace.quick
+  }
+
   @FocusedObject private var active: Studio?
   @Environment(\.openWindow) private var openWindow
   // Re-resolve at invocation. During activation and menu tracking SwiftUI can
   // briefly lack a focused scene, or still reference the previous document.
   private var owner: Studio? {
     if let window = NSApp?.keyWindow ?? NSApp?.orderedWindows.first {
-      if window === workspace.quick.sceneWindow { return workspace.quick }
-      if window === workspace.main.sceneWindow { return workspace.main }
+      if window === quick.sceneWindow { return quick }
+      if window === main.sceneWindow { return main }
       if window.attachedSheet != nil || window.sheetParent != nil { return nil }
     }
     return active
   }
   var body: some Commands {
-    let s = owner ?? workspace.main
+    let s = owner ?? main
     CommandGroup(replacing: .newItem) {
       Button(tr("Open Files…")) { (owner ?? workspace.main).open() }.keyboardShortcut("o").disabled(
         !s.idle)

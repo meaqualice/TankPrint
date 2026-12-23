@@ -2,11 +2,22 @@ name: macOS Universal Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag matching Info.plist (vX.Y.Z)
+        type: string
+        required: true
 permissions:
   contents: write
+  actions: read
 jobs:
   release:
-    runs-on: macos-15
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      CUPS_SERVER: "127.0.0.1:1"
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -14,8 +25,15 @@ jobs:
           persist-credentials: false
       - name: Verify version and release notes
         run: |
-          test "$GITHUB_REF_NAME" = "v$(plutil -extract CFBundleShortVersionString raw Info.plist)"
-          test -s "docs/releases/$GITHUB_REF_NAME.md"
+          test "$RELEASE_TAG" = "v$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+          test -s "docs/releases/$RELEASE_TAG.md"
+      - name: Require successful CI for the exact main commit before a manual release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+            --limit 1 --json conclusion --jq '.[0].conclusion')" = success
       - name: Run offline regression tests
         run: ./build.sh test
       - name: Archive paper path evidence
@@ -31,13 +49,28 @@ jobs:
       - name: Exercise native windows and keyboard shortcuts with simulated queues
         run: ./Tests/window-smoke.sh
       - name: Build and verify universal ZIP and DMG
-        run: ./Tools/package.sh "$GITHUB_REF_NAME"
+        run: ./Tools/package.sh "$RELEASE_TAG"
+      - name: Create the manual release tag only after verification
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$GITHUB_SHA"
       - name: Upload verified assets to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "TankPrint $GITHUB_REF_NAME · macOS Universal" \
-            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.zip" \
-            "build/TankPrint-${GITHUB_REF_NAME#v}-macOS-universal.dmg" build/SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" --draft --verify-tag \
+            --title "TankPrint $RELEASE_TAG · macOS Universal" \
+            --notes-file "docs/releases/$RELEASE_TAG.md" \
+            "build/TankPrint-${RELEASE_TAG#v}-macOS-universal.zip" \
+            "build/TankPrint-${RELEASE_TAG#v}-macOS-universal.dmg" build/SHA256SUMS.txt
+      - name: Download and recheck draft packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=$(mktemp -d "$RUNNER_TEMP/downloads.XXXXXX")
+          gh release download "$RELEASE_TAG" --dir "$assets"
+          ./Tools/verify-release.sh "$assets"

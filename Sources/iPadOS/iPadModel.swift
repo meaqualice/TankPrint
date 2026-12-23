@@ -3,10 +3,6 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-func ui(_ zh: String, _ en: String) -> String {
-  AppLanguage.isEnglish ? en : zh
-}
-
 struct ExportedPDF: FileDocument {
   static var readableContentTypes: [UTType] { [.pdf] }
   let fileURL: URL
@@ -94,7 +90,7 @@ struct JSONDocument: FileDocument {
 
   init(
     recovery: RecoveryStore = .live,
-    driver: any AirPrintDriver = LiveAirPrintDriver(),
+    driver: any AirPrintDriver,
     context: WorkspaceContext? = nil
   ) {
     let context = context ?? WorkspaceContext()
@@ -155,9 +151,6 @@ struct JSONDocument: FileDocument {
       document.o.quality = 1
     }
 
-    if let saved = jobs.journal {
-      airPrint.setActiveSubmission(saved.request)
-    }
     if jobs.back != nil || jobs.damagedRecovery {
       activeTab = .jobs
       if jobs.back != nil {
@@ -189,26 +182,12 @@ struct JSONDocument: FileDocument {
   }
 
   var activeConfirmationJob: TrackedJob? {
-    guard let pending = jobs.back else { return nil }
-    if jobs.continuing, let attemptID = jobs.journal?.activeAttempt?.id,
-      let job = jobs.history.first(where: { $0.attemptID == attemptID })
-    {
-      if job.state == .processing || job.state == .submitted || jobs.uncertainBack {
-        return job
-      }
-      return nil
-    }
-    if let backJob = jobs.backJob, backJob.taskID == pending.taskID,
-      backJob.state == .processing || backJob.state == .submitted || jobs.uncertainBack
-    {
-      return backJob
-    }
-    if let front = jobs.frontJob, front.taskID == pending.taskID,
-      front.state == .processing || front.state == .submitted || (jobs.uncertainBack && jobs.backJobID == nil)
-    {
-      return front
-    }
-    return nil
+    guard let pending = jobs.back, let attempt = jobs.journal?.activeAttempt,
+      let job = jobs.history.first(where: { $0.attemptID == attempt.id }),
+      job.taskID == pending.taskID, !jobs.damagedRecovery, !jobs.backConflict,
+      attempt.result == .intent || job.state == .processing || job.state == .submitted
+    else { return nil }
+    return job
   }
 
   var language: AppLanguage {
@@ -288,7 +267,7 @@ struct JSONDocument: FileDocument {
       device.installCapabilities(caps)
       device.deviceState = .ready
       if !caps.duplexChoices.contains(document.o.duplex) {
-        document.o.duplex = document.o.booklet || document.o.manual ? 1 : 0
+        document.o.duplex = 1
       }
       note = ui("已锁定打印机：\(picked.name)", "Locked printer: \(picked.name)")
     }
@@ -309,7 +288,7 @@ struct JSONDocument: FileDocument {
         guard let self else { return }
         self.device.installCapabilities(profile)
         if !profile.duplexChoices.contains(self.document.o.duplex) {
-          self.document.o.duplex = self.document.o.booklet || self.document.o.manual ? 1 : 0
+          self.document.o.duplex = 1
         }
         AppLog.info("Printer", "refresh done state=\(self.device.deviceState.label)")
       }
@@ -336,17 +315,14 @@ struct JSONDocument: FileDocument {
       profile: device.capabilities,
       feedProfile: options.manual ? document.calibration : nil,
       identity: device.printer?.identity,
-      padding: options.duplex == 0 ? .blank : document.padding
+      padding: options.duplex == 0 ? .blank : document.padding,
+      airPrintReverse: options.manual ? compensateAirPrintReverse : nil
     )
   }
 
-  func openPrintReview() {
-    guard document.canPrint, !busy, jobs.back == nil, !jobs.damagedRecovery else { return }
-    activity.error = ""
-    errorMessage = nil
-    let submission = makeSubmission()
-    let inputs = ReviewInputs(
-      job: submission,
+  private var reviewInputs: ReviewInputs {
+    ReviewInputs(
+      job: makeSubmission(),
       documents: document.docs.map(\.id),
       counts: document.counts,
       mode: document.pageMode,
@@ -360,8 +336,23 @@ struct JSONDocument: FileDocument {
       checking: device.readingCapabilities,
       language: language.code
     )
+  }
+
+  private func current(_ snapshot: ReviewSnapshot) -> Bool {
+    guard !hasActiveRecovery, !pickingPrinter, snapshot.inputs == reviewInputs,
+      snapshot.plan.revision == document.plan.revision else {
+      activity.error = SubmissionBlock.changed.localizedDescription
+      return false
+    }
+    return true
+  }
+
+  func openPrintReview() {
+    guard document.canPrint, !busy, jobs.back == nil, !jobs.damagedRecovery else { return }
+    activity.error = ""
+    errorMessage = nil
     reviewSnapshot = ReviewSnapshot(
-      inputs: inputs,
+      inputs: reviewInputs,
       docs: document.docs,
       plan: document.plan.frozen()
     )
@@ -392,43 +383,21 @@ struct JSONDocument: FileDocument {
   }
 
   func printViaSystemSheet(_ snapshot: ReviewSnapshot) async {
-    guard !busy else { return }
-    let preflight = snapshot.check()
-    guard preflight.errors.isEmpty else {
-      let msg = preflight.errors.first ?? ""
-      AppLog.error("Print", "systemSheet blocked by preflight: \(msg)")
-      activity.error = msg
-      return
-    }
-    guard let liveDriver = airPrint.driver as? LiveAirPrintDriver else {
-      errorMessage = ui("当前驱动不支持系统打印面板。", "System print panel is unavailable for this driver.")
-      return
-    }
+    guard !busy, current(snapshot), !snapshot.plan.twoPass else { return }
     activity.error = ""
+    activity.note = ""
     errorMessage = nil
     localBusy = true
     note = ui("正在准备系统打印面板…", "Preparing system print panel…")
-
-    let plan = snapshot.plan.frozen()
-    let docs = snapshot.docs
-    let options = plan.options
-    let faces = plan.twoPass ? Array(plan.first) : plan.faces
-    let tempURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("TankPrintSheet-\(UUID().uuidString).pdf")
-
-    defer {
-      localBusy = false
-      try? FileManager.default.removeItem(at: tempURL)
-    }
-
+    defer { localBusy = false }
     do {
-      try await Task.detached(priority: .userInitiated) {
-        try Renderer.write(docs, faces, options, to: tempURL)
+      let packet = try await Task.detached(priority: .userInitiated) {
+        try AirPrintPacket.panel(snapshot)
       }.value
       note = ""
-      let reversePages = snapshot.inputs.job.options.manual && compensateAirPrintReverse
-      let completed = try await liveDriver.presentSystemPrintSheet(
-        file: tempURL, request: snapshot.inputs.job, attempt: UUID(), reversePages: reversePages)
+      guard current(snapshot) else { return }
+      let completed = try await airPrint.driver.presentSystemPrintSheet(
+        packet: packet, request: snapshot.inputs.job, attempt: snapshot.plan.task)
       note = completed
         ? ui("已通过系统打印面板提交", "Submitted via system AirPrint panel")
         : ui("已关闭系统打印面板", "System AirPrint panel dismissed")
@@ -440,7 +409,8 @@ struct JSONDocument: FileDocument {
 
   func confirmAndPrint(_ snapshot: ReviewSnapshot) {
     guard !busy, jobs.back == nil, !jobs.damagedRecovery else { return }
-    let preflight = snapshot.check()
+    guard current(snapshot) else { return }
+    let preflight = snapshot.airPrintCheck()
     guard preflight.errors.isEmpty else {
       let msg = preflight.errors.first ?? ""
       AppLog.error("Print", "confirmAndPrint blocked by preflight: \(msg)")
@@ -450,36 +420,42 @@ struct JSONDocument: FileDocument {
     activity.error = ""
     errorMessage = nil
     AppLog.info("Print", "confirmAndPrint sheets=\(snapshot.plan.sheets) twoPass=\(snapshot.plan.twoPass) copies=\(snapshot.plan.copies)")
-    airPrint.setActiveSubmission(snapshot.inputs.job)
-    jobs.prepare(snapshot.plan.frozen(), snapshot.inputs.job, snapshot.docs)
+    jobs.prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
     if snapshot.plan.twoPass {
       activeTab = .jobs
     }
   }
 
   func confirmAirPrintPassExited(_ job: TrackedJob) {
-    guard !busy, !jobs.checkingJobs, job.number > 0 else { return }
-    airPrint.ledger.markCompleted(job.number)
-    localBusy = true
-    Task {
-      defer { localBusy = false }
-      await jobs.refreshJobs(manual: true)
-      if !jobs.continuing, !jobs.backConflict, !jobs.damagedRecovery,
-        job.pass == .first, jobs.backJobID == nil, jobs.frontJob?.state == .completed
-      {
-        showReloadGuide = true
-      }
-    }
+    recordOutput(job, complete: true)
   }
 
   func reportAirPrintPassInterrupted(_ job: TrackedJob) {
-    guard !busy, !jobs.checkingJobs, job.number > 0 else { return }
-    airPrint.ledger.markInterrupted(job.number)
+    recordOutput(job, complete: false)
+  }
+
+  private func recordOutput(_ job: TrackedJob, complete: Bool) {
+    guard !busy, !jobs.checkingJobs,
+      let latest = jobs.history.first(where: { $0.id == job.id }),
+      latest.number == job.number, !latest.state.terminal,
+      job.taskID == nil || activeConfirmationJob?.id == job.id
+    else { return }
+    let number = job.number == 0 ? airPrint.ledger.allocateNumber() : job.number
+    if complete { airPrint.ledger.markCompleted(number) }
+    else { airPrint.ledger.markInterrupted(number) }
+    if job.number == 0 && !jobs.reconcileAirPrintIntent(job, localNumber: number) { return }
+    activity.error = ""
+    activity.note = ""
     localBusy = true
     Task {
       defer { localBusy = false }
       await jobs.refreshJobs(manual: true)
-      if !jobs.backConflict, !jobs.damagedRecovery, jobs.continuationAction != .wait {
+      guard job.taskID != nil, !jobs.backConflict, !jobs.damagedRecovery,
+        jobs.back?.request.airPrintReverse != nil else { return }
+      if complete, !jobs.continuing, job.pass == .first,
+        jobs.backJobID == nil, jobs.frontJob?.state == .completed {
+        showReloadGuide = true
+      } else if !complete && jobs.continuationAction != .wait {
         showContinuationGuide = true
       }
     }
@@ -488,27 +464,26 @@ struct JSONDocument: FileDocument {
   func continueSecondPass(task: UUID, manuallyVerified: Bool) {
     guard !busy, !jobs.continuing, let pending = jobs.back, pending.taskID == task,
       !jobs.damagedRecovery, !jobs.backConflict, !pending.paused,
+      pending.request.airPrintReverse != nil, jobs.journal?.activeAttempt?.result != .intent,
       let front = jobs.frontJob, front.state.allowsBack, jobs.backJobID == nil
     else { return }
     if (jobs.uncertainBack || front.state == .unknown) && !manuallyVerified { return }
     activity.error = ""
     errorMessage = nil
-    airPrint.setActiveSubmission(pending.request)
     jobs.submitBack()
   }
 
   func proceedContinuation(_ decision: PrintJobManager.Decision, from record: RecoveryStore.Record) {
-    airPrint.setActiveSubmission(record.request)
+    guard record.request.airPrintReverse != nil else { return }
     jobs.proceed(decision, from: record)
   }
 
   func retryJob(_ id: UUID) {
     guard !busy, let job = jobs.history.first(where: { $0.id == id }),
-      let retry = job.retry
+      job.retry != nil, jobs.back?.request.airPrintReverse != nil
     else { return }
     activity.error = ""
     errorMessage = nil
-    airPrint.setActiveSubmission(retry.request)
     jobs.retry(id)
   }
 
@@ -528,102 +503,39 @@ struct JSONDocument: FileDocument {
       let outcome = await Task.detached(priority: .userInitiated) {
         DocumentImporter.importURLs(urls)
       }.value
-      localBusy = false
-      if !outcome.sources.isEmpty {
-        document.accept(outcome.sources, external: false, independent: true, queue: "")
-        activeTab = .studio
-        note = ui("已导入 \(outcome.sources.count) 个文件", "Imported \(outcome.sources.count) file(s)")
-      } else {
-        note = ""
-      }
-      if !outcome.wordFiles.isEmpty {
-        wordGuideFiles = outcome.wordFiles
-        showWordGuide = true
-      }
-      if !outcome.failures.isEmpty {
-        importFailureMessage = outcome.failures.joined(separator: "\n")
-        showImportFailure = true
-      }
+      finishImport(outcome)
+    }
+  }
+
+  private func finishImport(_ outcome: DocumentImporter.Outcome) {
+    localBusy = false
+    if !outcome.sources.isEmpty {
+      document.accept(outcome.sources, external: false, independent: true, queue: "")
+      activeTab = .studio
+      note = ui("已导入 \(outcome.sources.count) 个文件", "Imported \(outcome.sources.count) file(s)")
+    } else {
+      note = ""
+    }
+    if !outcome.wordFiles.isEmpty {
+      wordGuideFiles = outcome.wordFiles
+      showWordGuide = true
+    }
+    if !outcome.failures.isEmpty {
+      importFailureMessage = outcome.failures.joined(separator: "\n")
+      showImportFailure = true
     }
   }
 
   func handleDrop(providers: [NSItemProvider]) -> Bool {
-    guard !providers.isEmpty else { return false }
-    var matched = false
-    let group = DispatchGroup()
-    let lock = NSLock()
-    var urls: [URL] = []
-    var sources: [Source] = []
-    var failures: [String] = []
-
-    for provider in providers {
-      if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-        matched = true
-        group.enter()
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, err in
-          defer { group.leave() }
-          if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-            lock.withLock { urls.append(url) }
-          } else if let url = item as? URL {
-            lock.withLock { urls.append(url) }
-          } else if let err {
-            lock.withLock { failures.append(err.localizedDescription) }
-          }
-        }
-      } else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-        matched = true
-        group.enter()
-        let name = provider.suggestedName ?? "DroppedPDF"
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.pdf.identifier) { data, err in
-          defer { group.leave() }
-          if let data {
-            do {
-              let source = try DocumentImporter.importData(data, suggestedName: name, ext: "pdf")
-              lock.withLock { sources.append(source) }
-            } catch {
-              lock.withLock { failures.append("\(name): \(error.localizedDescription)") }
-            }
-          } else if let err {
-            lock.withLock { failures.append(err.localizedDescription) }
-          }
-        }
-      } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-        matched = true
-        group.enter()
-        let name = provider.suggestedName ?? "DroppedImage"
-        let utType = provider.registeredContentTypes.first { $0.conforms(to: .image) } ?? .png
-        let ext = utType.preferredFilenameExtension ?? "png"
-        provider.loadDataRepresentation(forTypeIdentifier: utType.identifier) { data, err in
-          defer { group.leave() }
-          if let data {
-            do {
-              let source = try DocumentImporter.importData(data, suggestedName: name, ext: ext)
-              lock.withLock { sources.append(source) }
-            } catch {
-              lock.withLock { failures.append("\(name): \(error.localizedDescription)") }
-            }
-          } else if let err {
-            lock.withLock { failures.append(err.localizedDescription) }
-          }
-        }
-      }
+    guard !busy else { return false }
+    let accepted = providers.filter { provider in
+      DocumentImporter.dropTypes.contains { provider.hasItemConformingToTypeIdentifier($0.identifier) }
     }
-
-    guard matched else { return false }
-    group.notify(queue: .main) { [weak self] in
-      guard let self else { return }
-      if !sources.isEmpty {
-        self.document.accept(sources, external: false, independent: true, queue: "")
-        self.activeTab = .studio
-        self.note = ui("已导入 \(sources.count) 个文件", "Imported \(sources.count) file(s)")
-      }
-      if !urls.isEmpty {
-        self.importFiles(urls)
-      }
-      if !failures.isEmpty {
-        self.importFailureMessage = failures.joined(separator: "\n")
-        self.showImportFailure = true
-      }
+    guard !accepted.isEmpty else { return false }
+    localBusy = true
+    note = ui("正在导入文件…", "Importing files…")
+    DocumentImporter.loadDrop(accepted) { [weak self] outcome in
+      self?.finishImport(outcome)
     }
     return true
   }
@@ -666,10 +578,15 @@ struct JSONDocument: FileDocument {
   }
 
   func applyPreset(_ settings: Options) {
-    var next = settings
-    if !device.capabilities.duplexChoices.contains(next.duplex) {
-      next.duplex = next.booklet || next.manual ? 1 : 0
-    }
+    let next = AirPrintBackend.draft(settings,
+      supportsDuplex: device.capabilities.duplexChoices.contains(4))
+    let adjusted = settings.duplex != next.duplex || settings.selectedPaper != next.selectedPaper
+      || settings.feed != nil || settings.dpi != nil || settings.resolution != 0
+      || settings.mediaType?.isEmpty == false || settings.medium != 0
+      || settings.optimize != next.optimize || settings.intent != next.intent
+      || settings.color != next.color || settings.quality != next.quality
+    device.adjustment = adjusted
+      ? tr("Some settings were adjusted for this printer. Review before printing.") : ""
     document.o = next
   }
 

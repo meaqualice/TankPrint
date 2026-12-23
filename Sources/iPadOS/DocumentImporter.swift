@@ -30,6 +30,65 @@ enum DocumentImporter {
     var failures: [String] = []
   }
 
+  // Each provider owns one slot. Combine once after all representations
+  // have been copied, irrespective of delivery order or partial failures.
+  final class DropBatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [Outcome]
+
+    init(count: Int) { slots = Array(repeating: Outcome(), count: count) }
+
+    func store(_ result: Outcome, at index: Int) {
+      lock.withLock { slots[index] = result }
+    }
+
+    var outcome: Outcome {
+      lock.withLock {
+        Outcome(sources: slots.flatMap(\.sources), wordFiles: slots.flatMap(\.wordFiles),
+          failures: slots.flatMap(\.failures))
+      }
+    }
+  }
+
+  static func loadDrop(_ providers: [NSItemProvider], completion: @escaping (Outcome) -> Void) {
+    let batch = DropBatch(count: providers.count)
+    let group = DispatchGroup()
+    for (index, provider) in providers.enumerated() {
+      let name = provider.suggestedName ?? "Dropped-\(index + 1)"
+      let missing = CocoaError(.fileReadCorruptFile)
+      group.enter()
+      if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+          defer { group.leave() }
+          let url = (item as? URL) ?? (item as? Data).flatMap {
+            URL(dataRepresentation: $0, relativeTo: nil)
+          }
+          if let url, url.isFileURL {
+            batch.store(importURLs([url]), at: index)
+          } else {
+            batch.store(Outcome(failures: [name + ": " + (error ?? missing).localizedDescription]),
+              at: index)
+          }
+        }
+      } else {
+        let type: UTType = provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
+          ? .pdf : provider.registeredContentTypes.first { $0.conforms(to: .image) } ?? .png
+        provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+          defer { group.leave() }
+          do {
+            guard let data else { throw error ?? missing }
+            let source = try importData(data, suggestedName: name,
+              ext: type.preferredFilenameExtension ?? "png")
+            batch.store(Outcome(sources: [source]), at: index)
+          } catch {
+            batch.store(Outcome(failures: [name + ": " + error.localizedDescription]), at: index)
+          }
+        }
+      }
+    }
+    group.notify(queue: .main) { completion(batch.outcome) }
+  }
+
   static func importURLs(_ urls: [URL]) -> Outcome {
     var outcome = Outcome()
     let fm = FileManager.default
@@ -72,7 +131,8 @@ enum DocumentImporter {
     try fm.createDirectory(at: importsDirectory, withIntermediateDirectories: true)
     let itemDir = importsDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try fm.createDirectory(at: itemDir, withIntermediateDirectories: true)
-    let cleanName = suggestedName.hasSuffix("." + ext) ? suggestedName : "\(suggestedName).\(ext)"
+    let name = (suggestedName as NSString).lastPathComponent
+    let cleanName = name.hasSuffix("." + ext) ? name : "\(name).\(ext)"
     let localURL = itemDir.appendingPathComponent(cleanName)
     do {
       try data.write(to: localURL, options: .atomic)

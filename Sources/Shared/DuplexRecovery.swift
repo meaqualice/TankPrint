@@ -29,7 +29,7 @@ struct RecoveryStore {
     let version: Int
     let owner: Owner
     let taskID: UUID
-    let request: Submission
+    var request: Submission
     let deviceCopies: Int
     let arguments: [String]
     let documents: [UUID]

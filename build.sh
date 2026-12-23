@@ -11,6 +11,7 @@ if [[ "${1:-}" == test ]]; then
   xcrun swiftc "${flags[@]}" -typecheck Sources/Shared/*.swift
   xcrun swiftc "${flags[@]}" Sources/Shared/{Localization,Platform,Core,DuplexPlanner,PrintResources}.swift Sources/macOS/Word.swift Tests/Test.swift -o build/check
   build/check
+  ./Tests/airprint-check.sh
   # Standalone physical oracle, with no application sources or CUPS transport.
   xcrun swiftc "${flags[@]}" Tests/{PhysicalPrinterSimulator,PhysicalPrinterPDF,PhysicalPrinterCheck}.swift -o build/physical-printer
   build/physical-printer

@@ -450,6 +450,45 @@ import Foundation
     } catch { failedRecovery(error) }
   }
 
+  #if os(iOS) || AIRPRINT_TEST
+  // v0.7.2 did not record the spool-time reversal. Require a choice before
+  // sending anything else, then keep it in the same checksummed manifest.
+  func pinAirPrintOrder(_ reverse: Bool, task: UUID) {
+    guard !busy, !checkingJobs, !damagedRecovery, !backConflict,
+      let pending = back, pending.taskID == task, var saved = journal,
+      saved.taskID == task, saved.request.airPrintReverse == nil
+    else { return }
+    saved.request.airPrintReverse = reverse
+    do {
+      try persist(&saved)
+      back = PendingBack(files: pending.files, frontID: pending.frontID, record: saved)
+    } catch { failedRecovery(error) }
+  }
+
+  // AirPrint has no job lookup. A human may resolve only the latest
+  // unacknowledged attempt. Never call the transport or replay bytes here.
+  func reconcileAirPrintIntent(_ job: TrackedJob, localNumber: Int32) -> Bool {
+    guard !busy, !checkingJobs, !damagedRecovery, !backConflict, localNumber > 0,
+      var saved = journal, saved.taskID == back?.taskID, saved.taskID == job.taskID,
+      let last = saved.attempts.last, last.result == .intent, last.id == job.attemptID,
+      let i = history.firstIndex(where: { $0.id == job.id && $0.number == 0 }),
+      !saved.attempts.contains(where: { $0.number == localNumber })
+    else { return false }
+    do {
+      try saved.finish(last.id, number: localNumber)
+      try persist(&saved)
+      history[i].number = localNumber
+      history[i].state = .submitted
+      if last.pass == .second && last.repair == nil { backJobID = job.id }
+      uncertainBack = false
+      return true
+    } catch {
+      failedRecovery(error)
+      return false
+    }
+  }
+  #endif
+
   func control(_ action: JobAction, _ id: UUID) {
     guard !busy, let job = history.first(where: { $0.id == id }),
       job.state.actions.contains(action), job.number > 0,

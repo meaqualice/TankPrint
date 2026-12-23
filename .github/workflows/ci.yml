@@ -1,11 +1,21 @@
-name: macOS
+name: macOS and iPadOS
 on:
   push:
     branches: [main]
   pull_request:
 permissions:
   contents: read
+env:
+  # The loopback receiver overrides this for its own subprocess only.
+  CUPS_SERVER: "127.0.0.1:1"
 jobs:
+  ipad:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build iPadOS simulator and unsigned device app
+        run: ./Tests/ipad-build.sh
   regression:
     runs-on: macos-15
     timeout-minutes: 20
@@ -27,3 +37,13 @@ jobs:
         run: ./Tests/window-smoke.sh
       - name: Build and verify the application
         run: ./build.sh
+      - name: Check public releases (read only)
+        run: ./build/update-check --live
+      - name: Convert synthetic DOCX fixtures with LibreOffice
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if [[ ! -x /Applications/LibreOffice.app/Contents/MacOS/soffice ]]; then
+            brew install --cask libreoffice
+          fi
+          ./build/word-check --libre

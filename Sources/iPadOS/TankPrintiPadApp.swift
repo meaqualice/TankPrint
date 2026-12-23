@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct TankPrintiPadApp: App {
-  @StateObject private var model = iPadModel()
+  @StateObject private var model = iPadModel(driver: LiveAirPrintDriver())
 
   var body: some Scene {
     WindowGroup {

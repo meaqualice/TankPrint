@@ -223,6 +223,8 @@ CUPS 计数可能缺失，也不能证明实际出纸。点「纸张数量不符
 
 平台无关的核心逻辑位于 `Sources/Shared/`，macOS 专属实现位于 `Sources/macOS/`，iPadOS 17+ 单窗口 AirPrint 应用位于 `Sources/iPadOS/`（Xcode 工程 `TankPrintiPad.xcodeproj`）。iPadOS 实施与实机记录见 [iPadOS v1 规划与交接文档](docs/ipados-v1-plan.md)。若 iPadOS 使用 AirPrint 出现能搜到设备但连接超时或自动退回「未选择打印机」，请检查 Wi-Fi 设置并关闭「限制 IP 地址追踪」后重试。
 
+iPad 的系统 AirPrint 面板只用于一趟即可完成的任务。PDF 已包含全部份数，请在系统面板中保留 1 份、全部页面，并核对打印机和双面设置。需要翻纸时使用直连提交。任务会记住倒序补偿，恢复旧任务时请按原设置确认一次。未收到回执时，等打印机停止出纸、确认无待处理任务并清点本次纸叠后，再选择完成或中断。
+
 基础测试需要 Node.js 18+，用于验证[离线走纸播放器](Tools/DuplexSimulator/)。测试后可在浏览器中打开 <code>build/DuplexSimulator.html</code>。播放器不随应用打包。
 
 基础测试用 Python 3 生成合成 DOCX 样稿，并在 127.0.0.1 的临时端口接收 libcups 发送的合成 PDF。接收器不会转发数据，也不安装系统队列。窗口测试需要已登录的 macOS 图形会话，使用模拟设备。
@@ -230,9 +232,12 @@ CUPS 计数可能缺失，也不能证明实际出纸。点「纸张数量不符
 ```sh
 ./build.sh test
 ./Tests/window-smoke.sh
+./Tests/ipad-build.sh
 ```
 
-推送至 main 或发起 PR 会触发 [macOS 回归和构建](.github/workflows/ci.yml)。运行 `./Tests/benchmark.sh` 可复测[打印准备、大文件预览与慢队列性能](docs/performance.md)。
+基础测试包含 `./Tests/airprint-check.sh`。它在 Mac 上运行 iPad 模型与模拟驱动，读取最终 PDF 像素，并注入拒绝、超时、丢回执及重启故障。`./Tests/ipad-build.sh` 需要含 iOS SDK 的 Xcode，编译模拟器和未签名设备版本，不会启动应用。
+
+推送至 main 或发起 PR 会触发 [macOS 回归及双平台构建](.github/workflows/ci.yml)。运行 `./Tests/benchmark.sh` 可复测[打印准备、大文件预览与慢队列性能](docs/performance.md)。
 
 发布时，在 `docs/releases/` 中添加与版本标签同名的 Markdown 发布说明，例如 `v0.7.2.md`。推送与 Info.plist 版本匹配的 `v*` 标签后，[发布工作流](.github/workflows/release.yml)运行回归测试、构建通用应用、检查解压后的签名和架构，并将 DMG、ZIP 与 SHA256SUMS.txt 上传至草稿。下载三个附件后，用 `./Tools/verify-release.sh 下载目录` 复核签名、架构、校验和及两种安装包的一致性，再发布。可用 `./Tools/package.sh v0.7.2` 在本地试构建。
 

@@ -324,7 +324,7 @@ struct StudioView: View {
     Section(ui("页码选择", "Pages")) {
       Picker(ui("范围", "Range"), selection: $document.pageMode) {
         Text(ui("全部", "All")).tag(PageMode.all)
-        Text(ui("单页", "Single")).tag(PageMode.single)
+        if !document.o.booklet { Text(ui("单页", "Single")).tag(PageMode.single) }
         Text(ui("页码范围", "Ranges")).tag(PageMode.ranges)
       }
       .pickerStyle(.segmented)
@@ -442,7 +442,7 @@ struct StudioView: View {
       }
 
       Picker(ui("双面模式", "Duplex"), selection: $document.o.duplex) {
-        ForEach(model.device.capabilities.duplexChoices, id: \.self) { choice in
+        ForEach(model.device.capabilities.duplexChoices.filter { !document.o.booklet || [1, 4].contains($0) }, id: \.self) { choice in
           Text(Options.duplex[choice]).tag(choice)
         }
       }

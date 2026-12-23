@@ -1,7 +1,9 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct SavedAirPrintPrinter: Codable, Equatable, Sendable {
   let urlString: String
@@ -42,9 +44,12 @@ struct AirPrintPaperMatch: Sendable {
 
 protocol AirPrintDriver: Sendable {
   @MainActor func pickPrinter(current: URL?) async -> SavedAirPrintPrinter?
+  @MainActor func presentSystemPrintSheet(
+    packet: AirPrintPacket, request: Submission, attempt: UUID?
+  ) async throws -> Bool
   func contact(url: URL, timeout: Double) -> AirPrintContactResult
   func printPDF(
-    to url: URL, file: URL, request: Submission, attempt: UUID?, reversePages: Bool
+    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?
   ) throws -> AirPrintPaperMatch?
 }
 
@@ -135,6 +140,7 @@ final class AirPrintLedger: @unchecked Sendable {
   }
 }
 
+#if canImport(UIKit)
 final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   private let spoolLock = NSLock()
   private let contactLock = NSLock()
@@ -153,7 +159,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     cacheLock.withLock { pickerActive }
   }
 
-  private func cachePrinter(_ printer: UIPrinter, verified: Bool = false) {
+  @MainActor private func cachePrinter(_ printer: UIPrinter, verified: Bool = false) {
     let key = printer.url.absoluteString
     cacheLock.withLock {
       cachedPrinters[key] = printer
@@ -161,7 +167,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     }
   }
 
-  private func resolvePrinter(for url: URL) -> (UIPrinter, Bool) {
+  @MainActor private func resolvePrinter(for url: URL) -> (UIPrinter, Bool) {
     if let cached = cacheLock.withLock({ cachedPrinters[url.absoluteString] }) {
       return (cached, true)
     }
@@ -180,6 +186,12 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     let host = url.host ?? "?"
     let port = url.port.map { ":\($0)" } ?? ""
     return "\(scheme)://\(host)\(port)\(url.path)"
+  }
+
+  @MainActor private func probe(_ printer: UIPrinter) -> AirPrintReply<Bool> {
+    let reply = AirPrintReply<Bool>()
+    printer.contactPrinter { reply.finish(.success($0)) }
+    return reply
   }
 
   @MainActor
@@ -206,24 +218,18 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     let picker = UIPrinterPickerController(initiallySelectedPrinter: initial)
     let anchor = CGRect(x: rootView.bounds.midX, y: 80, width: 1, height: 1)
 
-    let selectedPrinter: UIPrinter? = await withCheckedContinuation { continuation in
-      picker.present(from: anchor, in: rootView, animated: true) { controller, userDidSelect, err in
-        if let err {
-          AppLog.error("AirPrint", "picker error: \(err.localizedDescription)")
-        }
-        AppLog.info("AirPrint", "picker closed userDidSelect=\(userDidSelect) hasPrinter=\(controller.selectedPrinter != nil)")
-        continuation.resume(returning: userDidSelect ? controller.selectedPrinter : nil)
-      }
+    let choice = AirPrintReply<UIPrinter?>()
+    let presented = picker.present(from: anchor, in: rootView, animated: true) { controller, selected, _ in
+      choice.finish(.success(selected ? controller.selectedPrinter : nil))
     }
-    guard let selectedPrinter else { return nil }
-
+    guard presented else { return nil }
+    guard let selectedPrinter = try? await choice.value(seconds: 300) else {
+      picker.dismiss(animated: true)
+      return nil
+    }
     cachePrinter(selectedPrinter)
     let start = Date()
-    let reachable: Bool = await withCheckedContinuation { continuation in
-      selectedPrinter.contactPrinter { available in
-        continuation.resume(returning: available)
-      }
-    }
+    let reachable = (try? await probe(selectedPrinter).value(seconds: 30)) == true
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     AppLog.info(
       "AirPrint",
@@ -257,426 +263,142 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     contactLock.lock()
     defer { contactLock.unlock() }
 
-    let (printer, cached) = resolvePrinter(for: url)
-    if cached && recentlyVerified(url, within: 120) {
-      let cachedResult = AirPrintContactResult(
-        reachable: true,
-        name: printer.displayName,
-        makeAndModel: printer.makeAndModel,
-        supportsDuplex: printer.supportsDuplex
-      )
-      AppLog.info(
-        "AirPrint",
-        "contact REUSED recent verification url=\(Self.redactedURL(url)) duplex=\(cachedResult.supportsDuplex)"
-      )
-      return cachedResult
-    }
-
-    let waitBudget = max(10.0, min(timeout, 30.0))
-    let start = Date()
-    let semaphore = DispatchSemaphore(value: 0)
-    let box = ResultBox<AirPrintContactResult>(unavailable)
+    let reply = AirPrintReply<AirPrintContactResult>()
     DispatchQueue.main.async {
-      printer.contactPrinter { available in
-        if available {
-          self.cachePrinter(printer, verified: true)
-          box.set(
-            AirPrintContactResult(
-              reachable: true,
-              name: printer.displayName,
-              makeAndModel: printer.makeAndModel,
-              supportsDuplex: printer.supportsDuplex))
-        }
-        semaphore.signal()
-      }
-    }
-    let waitResult = semaphore.wait(timeout: .now() + waitBudget)
-    let ms = Int(Date().timeIntervalSince(start) * 1000)
-    let result = box.get()
-    if waitResult == .timedOut {
-      AppLog.error(
-        "AirPrint",
-        "contact TIMEOUT url=\(Self.redactedURL(url)) cached=\(cached) budgetMs=\(Int(waitBudget * 1000)) elapsedMs=\(ms)"
-      )
-      return unavailable
-    } else if result.reachable {
-      AppLog.info(
-        "AirPrint",
-        "contact OK url=\(Self.redactedURL(url)) cached=\(cached) duplex=\(result.supportsDuplex) elapsedMs=\(ms)"
-      )
-      return result
-    } else {
-      AppLog.error(
-        "AirPrint",
-        "contact UNREACHABLE url=\(Self.redactedURL(url)) cached=\(cached) elapsedMs=\(ms)"
-      )
-      return unavailable
-    }
-  }
-
-  func printPDF(
-    to url: URL, file: URL, request: Submission, attempt: UUID?, reversePages: Bool
-  ) throws -> AirPrintPaperMatch? {
-    spoolLock.lock()
-    defer { spoolLock.unlock() }
-
-    if Thread.isMainThread {
-      throw Problem(ui("打印提交不能在主线程阻塞执行。", "Print submission cannot block the main thread."))
-    }
-
-    let bgTask = ResultBox<UIBackgroundTaskIdentifier>(.invalid)
-    let beginSem = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async {
-      var id: UIBackgroundTaskIdentifier = .invalid
-      id = UIApplication.shared.beginBackgroundTask(withName: "TankPrintAirPrint") {
-        let current = bgTask.get()
-        if current != .invalid {
-          UIApplication.shared.endBackgroundTask(current)
-          bgTask.set(.invalid)
-        }
-      }
-      bgTask.set(id)
-      beginSem.signal()
-    }
-    beginSem.wait()
-    defer {
-      let id = bgTask.get()
-      if id != .invalid {
-        bgTask.set(.invalid)
-        DispatchQueue.main.async {
-          UIApplication.shared.endBackgroundTask(id)
-        }
-      }
-    }
-
-    // UIPrintInfo has no copies field when printing directly to a UIPrinter.
-    var tempCollatedURL: URL?
-    var tempReversedURL: URL?
-    var workingFile = file
-    if request.deviceCopies > 1 {
-      let collated = try Self.makeCollatedPDF(from: file, copies: request.deviceCopies)
-      tempCollatedURL = collated
-      workingFile = collated
-    }
-    defer {
-      if let tempCollatedURL {
-        try? FileManager.default.removeItem(at: tempCollatedURL)
-      }
-      if let tempReversedURL {
-        try? FileManager.default.removeItem(at: tempReversedURL)
-      }
-    }
-
-    let sourcePageCount = CGPDFDocument(workingFile as CFURL)?.numberOfPages ?? -1
-    let didReverse = reversePages && sourcePageCount > 1
-    let printFile: URL
-    if didReverse {
-      let reversed = try Self.makeReversedPDF(from: workingFile)
-      tempReversedURL = reversed
-      printFile = reversed
-    } else {
-      printFile = workingFile
-    }
-
-    let maxDataBytes = 128 * 1024 * 1024
-    let pdfSize = (try? FileManager.default.attributesOfItem(atPath: printFile.path)[.size] as? Int) ?? -1
-    let pdfPages = CGPDFDocument(printFile as CFURL)?.numberOfPages ?? -1
-    let printingItem: Any
-    let itemMode: String
-    if pdfSize > 0 && pdfSize <= maxDataBytes, let pdfData = try? Data(contentsOf: printFile),
-      UIPrintInteractionController.canPrint(pdfData)
-    {
-      printingItem = pdfData
-      itemMode = "data"
-    } else if UIPrintInteractionController.canPrint(printFile) {
-      printingItem = printFile
-      itemMode = "url"
-    } else {
-      AppLog.error("AirPrint", "canPrint returned false pdfBytes=\(pdfSize)")
-      throw Problem(
-        ui("系统无法打印此 PDF 文件。", "The system cannot print this PDF file."))
-    }
-
-    let semaphore = DispatchSemaphore(value: 0)
-    let outcome = ResultBox<Result<AirPrintPaperMatch?, Error>>(
-      .failure(SubmissionBlock.unavailable))
-    let paperDelegate = PaperChoosingDelegate(targetSize: request.options.size)
-
-    let (printer, cached) = resolvePrinter(for: url)
-    let skipRecontact = cached && recentlyVerified(url, within: 120)
-    AppLog.info(
-      "AirPrint",
-      "printPDF start url=\(Self.redactedURL(url)) cached=\(cached) skipRecontact=\(skipRecontact) itemMode=\(itemMode) reversePages=\(didReverse) pdfBytes=\(pdfSize) pdfPages=\(pdfPages) copies=\(request.deviceCopies) duplex=\(request.options.duplex) color=\(request.options.color) quality=\(request.options.quality)"
-    )
-
-    DispatchQueue.main.async {
-      let submitPrint: () -> Void = {
-        let info = UIPrintInfo(dictionary: nil)
-        info.jobName = attempt.map { "TankPrint-" + $0.uuidString } ?? "TankPrint"
-        // Renderer already converts monochrome/binary PDFs to DeviceGray.
-        // Using .general avoids HP color inkjet rejections triggered by .grayscale.
-        info.outputType = .general
-        info.orientation = request.options.landscape ? .landscape : .portrait
-        switch request.options.duplex {
-        case 3:
-          info.duplex = .longEdge
-        case 4:
-          info.duplex = .shortEdge
-        default:
-          info.duplex = .none
-        }
-
-        let controller = UIPrintInteractionController.shared
-        controller.printInfo = info
-        controller.printingItem = printingItem
-        controller.delegate = paperDelegate
-
-        let printStart = Date()
-        let appState = UIApplication.shared.applicationState.rawValue
-        let started = controller.print(to: printer) { _, completed, error in
-          controller.delegate = nil
-          let ms = Int(Date().timeIntervalSince(printStart) * 1000)
-          if let error {
-            let nsErr = error as NSError
-            AppLog.error(
-              "AirPrint",
-              "print(to:) error domain=\(nsErr.domain) code=\(nsErr.code) msg=\(error.localizedDescription) elapsedMs=\(ms)"
-            )
-            outcome.set(.failure(Problem(error.localizedDescription)))
-          } else if completed {
-            AppLog.info(
-              "AirPrint",
-              "print(to:) completed paper=\(paperDelegate.matched?.summary ?? "-") elapsedMs=\(ms)"
-            )
-            outcome.set(.success(paperDelegate.matched))
-          } else {
-            AppLog.error(
-              "AirPrint",
-              "print(to:) returned completed=false error=nil itemMode=\(itemMode) appState=\(appState) elapsedMs=\(ms)"
-            )
-            outcome.set(
-              .failure(
-                Problem(
-                  ui(
-                    "AirPrint 未完成本次打印（连接中断、超时或被系统取消）。请先核对打印机是否实际出纸。",
-                    "AirPrint did not complete this print job (interrupted, timed out, or canceled). Check printer output before retrying."
-                  ))))
-          }
-          semaphore.signal()
-        }
-        AppLog.info("AirPrint", "print(to:) dispatched started=\(started) itemMode=\(itemMode) appState=\(appState)")
-      }
-
-      if skipRecontact {
-        submitPrint()
-        return
-      }
-
-      let contactStart = Date()
-      printer.contactPrinter { available in
-        let contactMs = Int(Date().timeIntervalSince(contactStart) * 1000)
+      guard reply.begin() else { return }
+      let (printer, cached) = self.resolvePrinter(for: url)
+      let complete: (Bool) -> Void = { available in
         guard available else {
-          AppLog.error(
-            "AirPrint",
-            "printPDF contactPrinter=false url=\(Self.redactedURL(url)) cached=\(cached) elapsedMs=\(contactMs)"
-          )
-          outcome.set(.failure(SubmissionBlock.unavailable))
-          semaphore.signal()
+          reply.finish(.success(unavailable))
           return
         }
-        AppLog.info("AirPrint", "printPDF contactPrinter=true elapsedMs=\(contactMs)")
-        self.cachePrinter(printer, verified: true)
-        submitPrint()
+        let result = AirPrintContactResult(reachable: true, name: printer.displayName,
+          makeAndModel: printer.makeAndModel, supportsDuplex: printer.supportsDuplex)
+        if reply.finish(.success(result)), !cached || !self.recentlyVerified(url, within: 120) {
+          self.cachePrinter(printer, verified: true)
+        }
       }
+      if cached && self.recentlyVerified(url, within: 120) { complete(true) }
+      else { printer.contactPrinter(complete) }
     }
-
-    semaphore.wait()
-    return try outcome.get().get()
+    return (try? reply.wait(seconds: min(timeout, 30))) ?? unavailable
   }
 
-  @MainActor
-  func presentSystemPrintSheet(
-    file: URL, request: Submission, attempt: UUID?, reversePages: Bool = false
-  ) async throws -> Bool {
-    var tempCollatedURL: URL?
-    var tempReversedURL: URL?
-    var workingFile = file
-    if request.deviceCopies > 1 {
-      let collated = try Self.makeCollatedPDF(from: file, copies: request.deviceCopies)
-      tempCollatedURL = collated
-      workingFile = collated
-    }
-    defer {
-      if let tempCollatedURL {
-        try? FileManager.default.removeItem(at: tempCollatedURL)
-      }
-      if let tempReversedURL {
-        try? FileManager.default.removeItem(at: tempReversedURL)
-      }
-    }
-
-    let sourcePageCount = CGPDFDocument(workingFile as CFURL)?.numberOfPages ?? -1
-    let didReverse = reversePages && sourcePageCount > 1
-    let printFile: URL
-    if didReverse {
-      let reversed = try Self.makeReversedPDF(from: workingFile)
-      tempReversedURL = reversed
-      printFile = reversed
-    } else {
-      printFile = workingFile
-    }
-
-    let maxDataBytes = 128 * 1024 * 1024
-    let pdfSize = (try? FileManager.default.attributesOfItem(atPath: printFile.path)[.size] as? Int) ?? -1
-    let printingItem: Any
-    let itemMode: String
-    if pdfSize > 0 && pdfSize <= maxDataBytes, let pdfData = try? Data(contentsOf: printFile),
-      UIPrintInteractionController.canPrint(pdfData)
-    {
-      printingItem = pdfData
-      itemMode = "data"
-    } else if UIPrintInteractionController.canPrint(printFile) {
-      printingItem = printFile
-      itemMode = "url"
-    } else {
-      AppLog.error("AirPrint", "systemSheet canPrint returned false pdfBytes=\(pdfSize)")
-      throw Problem(ui("系统无法打印此 PDF 文件。", "The system cannot print this PDF file."))
-    }
-
-    let scene = UIApplication.shared.connectedScenes
-      .compactMap { $0 as? UIWindowScene }
-      .first { $0.activationState == .foregroundActive }
-      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-    guard let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first,
-      let rootView = window.rootViewController?.view
-    else {
-      AppLog.error("AirPrint", "systemSheet failed: no active window/rootView")
-      throw Problem(ui("无法打开系统打印面板。", "Could not open the system print panel."))
-    }
+  // Device inspection has already contacted the selected printer. The final
+  // PrintKit hand-off and all controller access belong to the main actor.
+  @MainActor private func configure(
+    _ packet: AirPrintPacket, data: Data?, request: Submission, attempt: UUID?
+  ) throws -> PaperChoosingDelegate {
+    let item: Any
+    if let data, UIPrintInteractionController.canPrint(data) { item = data }
+    else if UIPrintInteractionController.canPrint(packet.url) { item = packet.url }
+    else { throw SubmissionBlock.unsupported }
 
     let info = UIPrintInfo(dictionary: nil)
     info.jobName = attempt.map { "TankPrint-" + $0.uuidString } ?? "TankPrint"
+    // DeviceGray conversion is already complete. Keep HP inkjet output general.
     info.outputType = .general
     info.orientation = request.options.landscape ? .landscape : .portrait
     switch request.options.duplex {
-    case 3:
-      info.duplex = .longEdge
-    case 4:
-      info.duplex = .shortEdge
-    default:
-      info.duplex = .none
+    case 3: info.duplex = .longEdge
+    case 4: info.duplex = .shortEdge
+    default: info.duplex = .none
     }
-
-    let paperDelegate = PaperChoosingDelegate(targetSize: request.options.size)
+    let delegate = PaperChoosingDelegate(targetSize: request.options.size)
     let controller = UIPrintInteractionController.shared
     controller.printInfo = info
-    controller.printingItem = printingItem
-    controller.delegate = paperDelegate
-
-    let start = Date()
-    AppLog.info(
-      "AirPrint",
-      "systemSheet present start itemMode=\(itemMode) reversePages=\(didReverse) pdfBytes=\(pdfSize) copies=\(request.deviceCopies) duplex=\(request.options.duplex)"
-    )
-
-    let anchor = CGRect(x: rootView.bounds.midX, y: 80, width: 1, height: 1)
-    let completed: Bool = try await withCheckedThrowingContinuation { continuation in
-      let presented = controller.present(from: anchor, in: rootView, animated: true) {
-        _, done, error in
-        controller.delegate = nil
-        let ms = Int(Date().timeIntervalSince(start) * 1000)
-        if let error {
-          let nsErr = error as NSError
-          AppLog.error(
-            "AirPrint",
-            "systemSheet error domain=\(nsErr.domain) code=\(nsErr.code) msg=\(error.localizedDescription) elapsedMs=\(ms)"
-          )
-          continuation.resume(throwing: Problem(error.localizedDescription))
-        } else {
-          AppLog.info(
-            "AirPrint",
-            "systemSheet finished completed=\(done) paper=\(paperDelegate.matched?.summary ?? "-") elapsedMs=\(ms)"
-          )
-          continuation.resume(returning: done)
-        }
-      }
-      if !presented {
-        controller.delegate = nil
-        AppLog.error("AirPrint", "systemSheet present returned false")
-        continuation.resume(
-          throwing: Problem(ui("无法弹出系统打印面板。", "Could not present the system print panel.")))
-      }
-    }
-    return completed
+    controller.printingItem = item
+    controller.delegate = delegate
+    return delegate
   }
 
-  private static func makeCollatedPDF(from sourceURL: URL, copies: Int) throws -> URL {
-    guard let pdf = CGPDFDocument(sourceURL as CFURL), pdf.numberOfPages > 0,
-      let firstPage = pdf.page(at: 1)
-    else {
-      throw Problem(tr("Could not create the print PDF."))
-    }
-    var mediaBox = firstPage.getBoxRect(.mediaBox)
-    let outputURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("TankPrintAirPrintCopies-\(UUID().uuidString).pdf")
-    guard let sink = CGDataConsumer(url: outputURL as CFURL),
-      let context = CGContext(consumer: sink, mediaBox: &mediaBox, nil)
-    else {
-      throw Problem(tr("Could not create the print PDF."))
-    }
-    do {
-      defer { context.closePDF() }
-      for _ in 0..<copies {
-        for pageIndex in 1...pdf.numberOfPages {
-          try autoreleasepool {
-            guard let page = pdf.page(at: pageIndex) else {
-              throw Problem(tr("Could not create the print PDF."))
-            }
-            var pageBox = page.getBoxRect(.mediaBox)
-            let data: NSDictionary = [kCGPDFContextMediaBox as String: NSData(bytes: &pageBox, length: MemoryLayout<CGRect>.size)]
-            context.beginPDFPage(data)
-            context.drawPDFPage(page)
-            context.endPDFPage()
-          }
-        }
-      }
-    }
-    return outputURL
+  private static func smallPDF(_ packet: AirPrintPacket) -> Data? {
+    guard let size = try? PrintSpace.size(packet.url), size <= 128 * 1024 * 1024 else { return nil }
+    return try? Data(contentsOf: packet.url)
   }
 
-  static func makeReversedPDF(from sourceURL: URL) throws -> URL {
-    guard let pdf = CGPDFDocument(sourceURL as CFURL), pdf.numberOfPages > 0,
-      let firstPage = pdf.page(at: pdf.numberOfPages)
-    else {
-      throw Problem(tr("Could not create the print PDF."))
-    }
-    var mediaBox = firstPage.getBoxRect(.mediaBox)
-    let outputURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("TankPrintAirPrintRev-\(UUID().uuidString).pdf")
-    guard let sink = CGDataConsumer(url: outputURL as CFURL),
-      let context = CGContext(consumer: sink, mediaBox: &mediaBox, nil)
-    else {
-      throw Problem(tr("Could not create the print PDF."))
-    }
-    do {
-      defer { context.closePDF() }
-      for pageIndex in stride(from: pdf.numberOfPages, through: 1, by: -1) {
-        try autoreleasepool {
-          guard let page = pdf.page(at: pageIndex) else {
-            throw Problem(tr("Could not create the print PDF."))
-          }
-          var pageBox = page.getBoxRect(.mediaBox)
-          let data: NSDictionary = [
-            kCGPDFContextMediaBox as String: NSData(
-              bytes: &pageBox, length: MemoryLayout<CGRect>.size)
-          ]
-          context.beginPDFPage(data)
-          context.drawPDFPage(page)
-          context.endPDFPage()
+  func printPDF(
+    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?
+  ) throws -> AirPrintPaperMatch? {
+    guard !Thread.isMainThread else { throw SubmissionBlock.unavailable }
+    spoolLock.lock()
+    defer { spoolLock.unlock() }
+    let data = Self.smallPDF(packet)
+    let reply = AirPrintReply<AirPrintPaperMatch?>()
+    let session = PrintSession()
+    DispatchQueue.main.async {
+      guard reply.pending else { return }
+      let printer = self.resolvePrinter(for: url).0
+      do {
+        let delegate = try self.configure(packet, data: data, request: request, attempt: attempt)
+        session.delegate = delegate
+        session.background = UIApplication.shared.beginBackgroundTask(withName: "TankPrintAirPrint") {
+          reply.finish(.failure(Problem(ui("后台时间已到，请核对实际出纸。",
+            "Background time expired. Check actual output."))))
+          session.end()
         }
-      }
+        let controller = UIPrintInteractionController.shared
+        // Expiry during PDF validation must not start a late job.
+        guard reply.begin() else { session.end(); return }
+        let started = controller.print(to: printer) { [packet] _, completed, error in
+          defer { withExtendedLifetime(packet) {} }
+          if let error { reply.finish(.failure(error)) }
+          else if completed { reply.finish(.success(delegate.matched)) }
+          else {
+            reply.finish(.failure(Problem(ui("未收到完成确认，请核对实际出纸。",
+              "Completion was not confirmed. Check actual output."))))
+          }
+        }
+        if !started { reply.finish(.failure(SubmissionBlock.unavailable)) }
+        AppLog.info("AirPrint", "started=\(started) pages=\(packet.pages)")
+      } catch { reply.finish(.failure(error)) }
     }
-    return outputURL
+    defer { DispatchQueue.main.async { session.end() } }
+    return try reply.wait(seconds: 180)
+  }
+
+  @MainActor func presentSystemPrintSheet(
+    packet: AirPrintPacket, request: Submission, attempt: UUID?
+  ) async throws -> Bool {
+    let data = await Task.detached { Self.smallPDF(packet) }.value
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      .first(where: { $0.activationState == .foregroundActive }),
+      let root = scene.windows.first(where: \.isKeyWindow)?.rootViewController?.view
+    else { throw SubmissionBlock.unavailable }
+    let delegate = try configure(packet, data: data, request: request, attempt: attempt)
+    let controller = UIPrintInteractionController.shared
+    let reply = AirPrintReply<Bool>()
+    let anchor = CGRect(x: root.bounds.midX, y: 80, width: 1, height: 1)
+    defer {
+      if controller.delegate === delegate { controller.delegate = nil }
+      withExtendedLifetime(packet) {}
+    }
+    _ = reply.begin()
+    let presented = controller.present(from: anchor, in: root, animated: true) { _, done, error in
+      if let error { reply.finish(.failure(error)) }
+      else { reply.finish(.success(done)) }
+    }
+    if !presented { reply.finish(.failure(SubmissionBlock.unavailable)) }
+    do { return try await reply.value(seconds: 300) }
+    catch {
+      if controller.delegate === delegate { controller.dismiss(animated: true) }
+      throw error
+    }
+  }
+}
+
+private final class PrintSession: @unchecked Sendable {
+  @MainActor var background: UIBackgroundTaskIdentifier = .invalid
+  @MainActor var delegate: PaperChoosingDelegate?
+
+  @MainActor func end() {
+    let controller = UIPrintInteractionController.shared
+    if let delegate, controller.delegate === delegate { controller.delegate = nil }
+    delegate = nil
+    if background != .invalid {
+      UIApplication.shared.endBackgroundTask(background)
+      background = .invalid
+    }
   }
 }
 
@@ -747,22 +469,7 @@ private final class PaperChoosingDelegate: NSObject, UIPrintInteractionControlle
   }
 }
 
-private final class ResultBox<Value>: @unchecked Sendable {
-  private let lock = NSLock()
-  private var value: Value
-
-  init(_ initial: Value) {
-    self.value = initial
-  }
-
-  func set(_ newValue: Value) {
-    lock.withLock { value = newValue }
-  }
-
-  func get() -> Value {
-    lock.withLock { value }
-  }
-}
+#endif
 
 final class AirPrintBackend: @unchecked Sendable {
   private static let savedPrinterKey = "airPrintSavedPrinter"
@@ -774,7 +481,7 @@ final class AirPrintBackend: @unchecked Sendable {
   private var storedPrinter: SavedAirPrintPrinter?
   private var storedOffline = false
 
-  init(defaults: UserDefaults, driver: any AirPrintDriver = LiveAirPrintDriver()) {
+  init(defaults: UserDefaults, driver: any AirPrintDriver) {
     self.defaults = defaults
     self.ledger = AirPrintLedger(defaults: defaults)
     self.driver = driver
@@ -902,11 +609,9 @@ final class AirPrintBackend: @unchecked Sendable {
         }
         return (.ready, Self.capabilities(supportsDuplex: result.supportsDuplex))
       },
-      spool: { queue, file, _ in
-        try backend.performSpool(queue: queue, file: file, attempt: nil)
-      },
-      spoolAttempt: { queue, file, _, attempt in
-        try backend.performSpool(queue: queue, file: file, attempt: attempt)
+      spool: { _, _, _ in throw SubmissionBlock.changed },
+      spoolRequest: { request, file, attempt in
+        try backend.performSpool(request: request, file: file, attempt: attempt)
       }
     )
 
@@ -941,7 +646,8 @@ final class AirPrintBackend: @unchecked Sendable {
     )
   }
 
-  private func performSpool(queue: String, file: URL, attempt: UUID?) throws -> Int32 {
+  private func performSpool(request: Submission, file: URL, attempt: UUID?) throws -> Int32 {
+    let queue = request.queue
     guard let saved = savedPrinter, saved.urlString == queue, let url = saved.url else {
       AppLog.error("AirPrint", "performSpool blocked: printer identity/URL replaced")
       throw SubmissionBlock.replaced
@@ -950,10 +656,15 @@ final class AirPrintBackend: @unchecked Sendable {
       AppLog.error("AirPrint", "performSpool blocked: printer marked offline by inspect")
       throw SubmissionBlock.unavailable
     }
-    let request = pendingSubmission(for: queue, file: file, attempt: attempt)
-    let reversePages = request.options.manual && compensateFaceUpReverse(for: queue)
+    let packet: AirPrintPacket
+    do {
+      packet = try AirPrintPacket(source: file, request: request)
+    } catch {
+      // No hand-off to PrintKit yet. Do not create an ambiguous intent.
+      throw SubmissionBlock.changed
+    }
     let match = try driver.printPDF(
-      to: url, file: file, request: request, attempt: attempt, reversePages: reversePages)
+      to: url, packet: packet, request: request, attempt: attempt)
     if let match {
       lock.withLock {
         if var current = storedPrinter, current.urlString == queue {
@@ -970,29 +681,4 @@ final class AirPrintBackend: @unchecked Sendable {
     return number
   }
 
-  private var activeSubmission: Submission?
-
-  func setActiveSubmission(_ submission: Submission?) {
-    lock.withLock { activeSubmission = submission }
-  }
-
-  private func pendingSubmission(for queue: String, file: URL, attempt: UUID?) -> Submission {
-    lock.withLock {
-      if let activeSubmission, activeSubmission.queue == queue {
-        return activeSubmission
-      }
-      var fallback = Options()
-      fallback.color = 0
-      fallback.quality = 1
-      return Submission(
-        queue: queue,
-        options: fallback,
-        copies: 1,
-        profile: storedPrinter.map { Self.capabilities(supportsDuplex: $0.supportsDuplex) },
-        feedProfile: nil,
-        identity: storedPrinter?.asPrinter(reportedOffline: false).identity,
-        padding: .blank
-      )
-    }
-  }
 }

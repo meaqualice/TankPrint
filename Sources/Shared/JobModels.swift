@@ -171,6 +171,8 @@ struct PrintTransport {
   let inspect: (Printer) -> (DeviceState, PrinterCapabilities)
   let spool: (String, URL, [String]) throws -> Int32
   var spoolAttempt: ((String, URL, [String], UUID) throws -> Int32)?
+  // Backends without CUPS option strings receive the exact checked request.
+  var spoolRequest: ((Submission, URL, UUID?) throws -> Int32)? = nil
   var checkPriorJobs: ((String, BackDispatch) throws -> Void)? = nil
 }
 
@@ -183,6 +185,8 @@ struct Submission: Codable, Equatable {
   var feedProfile: FeedProfile?
   var identity: Data?
   var padding: BlankPolicy?
+  // nil preserves the encoding/checksum of v2 records created before v0.7.3.
+  var airPrintReverse: Bool?
   var deviceCopies: Int { options.manual ? 1 : copies }
   var arguments: [String] {
     // Diagnostics also work before the first capabilities query.
@@ -242,6 +246,7 @@ struct Submission: Codable, Equatable {
     if transport.spoolAttempt != nil, let gate { try transport.checkPriorJobs?(queue, gate) }
     _ = try destination()
     guard gate?.begin() != false else { throw SubmissionBlock.canceled }
+    if let spool = transport.spoolRequest { return try spool(self, file, gate?.attempt) }
     if let attempt = gate?.attempt, let spool = transport.spoolAttempt {
       return try spool(queue, file, fresh, attempt)
     }

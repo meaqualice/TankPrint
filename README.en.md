@@ -100,6 +100,8 @@ You can cancel imports, PDF export preparation, printer refreshes and queue quer
 
 Each window has its own [document session](Sources/Shared/DocumentSession.swift), [printer session](Sources/Shared/QueueService.swift) and [job manager](Sources/Shared/PrintJobManager.swift). The [workspace](Sources/Shared/WorkspaceContext.swift) shares preferences and per-queue duplex settings, protects source files during export and coordinates queue reservations within the app. [Session tests](Tests/SessionBoundaries.swift) use injected services and isolated preferences. The platform-independent core lives in `Sources/Shared/`, macOS code in `Sources/macOS/`, and the iPadOS 17+ AirPrint target in `Sources/iPadOS/` (`TankPrintiPad.xcodeproj`).
 
+On iPad, use the system AirPrint panel for single-pass jobs. The PDF includes every copy. Keep one copy and all pages selected, and check the printer and duplex settings. For manual reloads, submit directly. Each job saves its reversal setting. When recovering an older job, confirm the original setting once. If the receipt is missing, wait for output to stop, check that no jobs remain pending and count this batch before confirming or reporting an interruption.
+
 Install Xcode and the macOS SDK. Tests also require Node.js 18+ to check the [offline player](Tools/DuplexSimulator/). Open <code>build/DuplexSimulator.html</code> after testing. The player is excluded from the app. The offline tests use Python 3 for synthetic DOCX fixtures and a temporary IPP receiver on 127.0.0.1. It receives synthetic PDFs through libcups without forwarding them or installing a queue. The window test requires a logged-in macOS desktop and uses simulated printers.
 
 ```sh
@@ -107,9 +109,12 @@ git clone https://github.com/meaqualice/TankPrint.git
 cd TankPrint
 ./build.sh test
 ./Tests/window-smoke.sh
+./Tests/ipad-build.sh
 ./build.sh
 open build/TankPrint.app
 ```
+
+The offline suite includes `./Tests/airprint-check.sh`. It runs the iPad model with a fake driver on macOS, checks the final PDF pixels and tests refusal, timeout, lost receipts and recovery after relaunch. With Xcode and the iOS SDK, `./Tests/ipad-build.sh` builds simulator and unsigned device targets without launching the app. CI runs both checks.
 
 Run `./Tests/benchmark.sh` to benchmark [print preparation, previews and slow queues](docs/performance.md). After the offline tests, the following optional checks use installed converters, local queues or the public GitHub Releases API. They do not submit print jobs.
 

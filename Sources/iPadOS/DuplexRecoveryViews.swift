@@ -9,7 +9,7 @@ struct PrintReviewSheet: View {
   @State private var showOrder = false
 
   var body: some View {
-    let preflight = snapshot.check()
+    let preflight = snapshot.airPrintCheck()
     let plan = snapshot.plan
     let o = plan.options
     NavigationStack {
@@ -133,13 +133,12 @@ struct PrintReviewSheet: View {
               systemImage: "printer.badge.fill"
             )
           }
-          .disabled(!preflight.errors.isEmpty || model.busy)
-          Text(
-            ui(
-              "若直连提交失败，可用系统原生 AirPrint 面板排查或完成单趟打印。",
-              "If direct submission fails, use the native AirPrint panel for troubleshooting or single-pass printing."
-            )
-          )
+          .disabled(plan.twoPass || !preflight.errors.isEmpty || model.busy)
+          Text(plan.twoPass
+            ? ui("两趟任务请使用右上角直连提交，以锁定打印机并保存恢复记录。",
+              "Use direct submission for two passes to lock the printer and save recovery.")
+            : ui("PDF 已包含全部份数。请在系统面板中保持 1 份、全部页面，并核对打印机与双面设置。",
+              "All copies are included. Keep 1 copy and all pages. Verify printer and duplex settings."))
           .font(.caption)
           .foregroundStyle(.secondary)
         }
@@ -232,6 +231,7 @@ struct AirPrintOutputConfirmationCard: View {
   @ObservedObject var model: iPadModel
   let pending: PendingBack
   let job: TrackedJob
+  @State private var checkedUnknown = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -241,14 +241,13 @@ struct AirPrintOutputConfirmationCard: View {
       )
       .font(.headline)
 
-      Text(
-        ui(
-          "本趟：\(job.pass.label) · 预计 \(pending.sheets) 张（含补白 \(pending.blanks ?? 0) 面）",
-          "Pass: \(job.pass.label) · Expected \(pending.sheets) sheet(s) (incl. \(pending.blanks ?? 0) blank side(s))"
-        )
-      )
-      .font(.subheadline)
-      .foregroundStyle(.secondary)
+      Text(job.pass.label).font(.subheadline.bold())
+      if let count = model.jobs.journal?.airPrintCounts(for: job.attemptID) {
+        Text(ui(
+          "本次预计 \(count.sheets) 张（补白 \(count.blanks) 面）· 整套 \(pending.sheets) 张",
+          "This dispatch: \(count.sheets) sheets (\(count.blanks) padded sides) · Total: \(pending.sheets) sheets"
+        )).font(.subheadline)
+      }
 
       Text(
         ui(
@@ -259,7 +258,10 @@ struct AirPrintOutputConfirmationCard: View {
       .font(.footnote)
       .foregroundStyle(.secondary)
 
-      if model.jobs.uncertainBack {
+      if job.number == 0 {
+        Toggle(ui("已确认打印机停止出纸、没有待处理作业，并已核对本次纸叠。",
+          "I verified output stopped, no job remains pending, and checked this stack."),
+          isOn: $checkedUnknown)
         Label(
           ui(
             "上次提交未收到完整确认（可能中途切后台或重启）。请先确认设备是否已实际出纸，切勿盲目重发。",
@@ -278,7 +280,7 @@ struct AirPrintOutputConfirmationCard: View {
           Label(ui("已全部完整出纸", "All Sheets Exited"), systemImage: "checkmark.circle.fill")
         }
         .buttonStyle(.borderedProminent)
-        .disabled(model.busy || model.jobs.checkingJobs)
+        .disabled(model.busy || model.jobs.checkingJobs || (job.number == 0 && !checkedUnknown))
 
         Button(role: .destructive) {
           model.reportAirPrintPassInterrupted(job)
@@ -286,7 +288,7 @@ struct AirPrintOutputConfirmationCard: View {
           Label(ui("卡纸 / 需断点续打", "Interrupted / Recover"), systemImage: "exclamationmark.circle")
         }
         .buttonStyle(.bordered)
-        .disabled(model.busy || model.jobs.checkingJobs)
+        .disabled(model.busy || model.jobs.checkingJobs || (job.number == 0 && !checkedUnknown))
       }
     }
     .padding(.vertical, 4)
@@ -536,6 +538,7 @@ struct iPadContinuationSheet: View {
               )
               Button {
                 model.proceedContinuation(.send(work), from: record)
+                if model.busy { dismiss() }
               } label: {
                 HStack {
                   Spacer()
@@ -958,6 +961,7 @@ struct TasksAndRecoveryView: View {
 
         if model.jobs.back != nil || model.jobs.damagedRecovery {
           Section(ui("当前双面任务与恢复", "Active Duplex Task & Recovery")) {
+            if !model.errorText.isEmpty { Text(model.errorText).foregroundStyle(.red) }
             if model.jobs.damagedRecovery {
               Label(model.jobs.recoveryWarning, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
@@ -971,8 +975,18 @@ struct TasksAndRecoveryView: View {
               )
               .foregroundStyle(.red)
             } else if let pending = model.jobs.back {
-              if let active = model.activeConfirmationJob {
+              if pending.request.airPrintReverse == nil {
+                Text(ui("旧任务未记录倒序补偿。请按原任务的设置选择一次，确认后不会自动发送。",
+                  "Legacy job. Choose the original reversal setting. No pages will be sent."))
+                Button(ui("原任务开启补偿", "Compensation was on")) {
+                  model.jobs.pinAirPrintOrder(true, task: pending.taskID)
+                }.buttonStyle(.bordered).disabled(model.busy || model.jobs.checkingJobs)
+                Button(ui("原任务关闭补偿", "Compensation was off")) {
+                  model.jobs.pinAirPrintOrder(false, task: pending.taskID)
+                }.buttonStyle(.bordered).disabled(model.busy || model.jobs.checkingJobs)
+              } else if let active = model.activeConfirmationJob {
                 AirPrintOutputConfirmationCard(model: model, pending: pending, job: active)
+                  .id(active.id)
               } else if let front = model.jobs.frontJob {
                 Text(front.pass.label + " · " + front.state.label).font(.headline)
                 if let back = model.jobs.backJob {
@@ -982,7 +996,8 @@ struct TasksAndRecoveryView: View {
                 }
               }
 
-              if !model.jobs.continuing, !model.jobs.backConflict,
+              if pending.request.airPrintReverse != nil, model.activeConfirmationJob == nil,
+                !model.jobs.continuing, !model.jobs.backConflict,
                 let front = model.jobs.frontJob,
                 front.state.allowsBack, model.jobs.backJobID == nil
               {
@@ -995,8 +1010,8 @@ struct TasksAndRecoveryView: View {
                 .disabled(model.busy)
               }
 
-              if !model.jobs.backConflict,
-                model.jobs.continuing || model.jobs.continuationAction != .wait
+              if pending.request.airPrintReverse != nil, model.activeConfirmationJob == nil,
+                !model.jobs.backConflict, model.jobs.continuing || model.jobs.continuationAction != .wait
               {
                 Button {
                   model.showContinuationGuide = true
@@ -1007,7 +1022,7 @@ struct TasksAndRecoveryView: View {
                 .disabled(model.busy)
               }
 
-              if let retryable = model.jobs.history.first(where: { model.jobs.canRetry($0) }) {
+              if pending.request.airPrintReverse != nil, let retryable = model.jobs.history.first(where: { model.jobs.canRetry($0) }) {
                 Button {
                   model.retryJob(retryable.id)
                 } label: {
@@ -1045,7 +1060,7 @@ struct TasksAndRecoveryView: View {
                 Text(job.date.formatted(date: .omitted, time: .standard))
                   .font(.caption2)
                   .foregroundStyle(.tertiary)
-                if job.state == .processing || job.state == .submitted {
+                if job.taskID == nil, job.state == .processing || job.state == .submitted {
                   HStack(spacing: 10) {
                     Button(ui("已确认出纸", "Confirm Output")) {
                       model.confirmAirPrintPassExited(job)
@@ -1053,15 +1068,6 @@ struct TasksAndRecoveryView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(model.busy)
-
-                    if job.taskID != nil {
-                      Button(ui("标记中断", "Mark Interrupted"), role: .destructive) {
-                        model.reportAirPrintPassInterrupted(job)
-                      }
-                      .buttonStyle(.bordered)
-                      .controlSize(.small)
-                      .disabled(model.busy)
-                    }
                   }
                   .padding(.top, 2)
                 }

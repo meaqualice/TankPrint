@@ -5,6 +5,12 @@
 	};
 	objectVersion = 56;
 	objects = {
+		AA0730000000000000000001 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AirPrintPlan.swift"; sourceTree = "<group>";
+		};
+		AA0730000000000000000002 = {
+			isa = PBXBuildFile; fileRef = AA0730000000000000000001;
+		};
 		198A56E8BA13EB5406EEFB88 = {
 			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundRead.swift"; sourceTree = "<group>";
 		};
@@ -236,6 +242,7 @@
 		3768F504780BCD03EB17157E = {
 			isa = PBXGroup;
 			children = (
+				AA0730000000000000000001,
 				1E5B06B3149CFC2C15C5FB9C,
 				0E51E3229F34388D7C83DF5D,
 				34551D8F28CFB2C03A695F1E,
@@ -315,6 +322,7 @@
 				C2600A75612D7BB29FC9237F,
 				CF43D36F114D3922FBC48725,
 				816C92B775ED645CCF482A43,
+				AA0730000000000000000002,
 				72A55E04C6728ACD537220AE,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -426,7 +434,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -436,7 +444,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.2;
+				MARKETING_VERSION = 0.7.3;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -451,7 +459,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -461,7 +469,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.2;
+				MARKETING_VERSION = 0.7.3;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

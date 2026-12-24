@@ -32,6 +32,21 @@ struct ContentView: View {
         }
         .tag(iPadModel.Tab.settings)
     }
+    .safeAreaInset(edge: .bottom) {
+      if let id = model.jobs.preparationID {
+        HStack {
+          ProgressView()
+          Text(ui("正在准备打印内容…", "Preparing print data…"))
+          Spacer()
+          Button(ui("取消准备", "Cancel preparation")) { model.jobs.cancelPreparation(id) }
+        }.padding(10).background(.bar)
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { event in
+      // This app declares a single application scene. Ignore other scene roles
+      // and normal background transitions (including the system print panel).
+      if (event.object as? UIWindowScene)?.session.role == .windowApplication { model.windowDidClose() }
+    }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         model.handleSceneActive()
@@ -62,16 +77,6 @@ struct ContentView: View {
       document: model.presetExportDoc,
       contentType: .json,
       defaultFilename: "TankPrint-Presets.json"
-    ) { result in
-      if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
-        model.errorMessage = error.localizedDescription
-      }
-    }
-    .fileExporter(
-      isPresented: $model.showLogExporter,
-      document: model.logExportDoc,
-      contentType: .plainText,
-      defaultFilename: "TankPrint-diag.log"
     ) { result in
       if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
         model.errorMessage = error.localizedDescription
@@ -304,7 +309,7 @@ struct StudioView: View {
               .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
               Text(doc.name).lineLimit(1)
-              Text(ui("\(doc.document.pageCount) 页", "\(doc.document.pageCount) page(s)"))
+              Text(ui("\(doc.pageCount) 页", "\(doc.pageCount) page(s)"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
@@ -747,7 +752,7 @@ struct StudioView: View {
           } else {
             ForEach(Array(document.docs.enumerated()), id: \.element.id) { docIndex, doc in
               let offset = document.counts.prefix(docIndex).reduce(0, +)
-              ForEach(0..<doc.document.pageCount, id: \.self) { pageIndex in
+              ForEach(0..<doc.pageCount, id: \.self) { pageIndex in
                 let global = offset + pageIndex
                 let selected = document.includedPages.contains(global)
                 Button {

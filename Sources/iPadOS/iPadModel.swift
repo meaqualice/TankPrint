@@ -47,6 +47,7 @@ struct JSONDocument: FileDocument {
 
   let context: WorkspaceContext
   let airPrint: AirPrintBackend
+  private let diagnosticLog: AppLog
   let device: PrinterSession
   let document: DocumentSession
   let jobs: PrintJobManager
@@ -80,21 +81,50 @@ struct JSONDocument: FileDocument {
   @Published var showPrintReview = false
   @Published var showReloadGuide = false
   @Published var showContinuationGuide = false
-  @Published var showLogExporter = false
-  @Published var logExportDoc: TextLogDocument?
   @Published var pickingPrinter = false
 
   private var pendingReviewAction: PendingReviewAction?
 
   private var stagedExportURL: URL?
+  private var pickerTask: Task<Void, Never>?
+  private var reviewActionTask: Task<Void, Never>?
+  private var fileWork: Task<Void, Never>?
+  private var dropBatch: DocumentImporter.DropBatch?
+  private var windowGeneration = 0
+
+  // A disconnected window cannot present a late panel or submit a stale review.
+  // Leave a handed-off print or a recoverable two-pass record alone.
+  func windowDidClose() {
+    windowGeneration += 1
+    pendingReviewAction = nil
+    reviewActionTask?.cancel()
+    reviewActionTask = nil
+    pickerTask?.cancel()
+    pickerTask = nil
+    pickingPrinter = false
+    fileWork?.cancel()
+    fileWork = nil
+    cancelDrop()
+    device.cancelRefresh()
+    if let id = jobs.preparationID { jobs.cancelPreparation(id) }
+    showPrintReview = false
+    reviewSnapshot = nil
+    showExporter = false
+    cleanupStagedExport()
+    localBusy = false
+    note = ""
+  }
 
   init(
     recovery: RecoveryStore = .live,
     driver: any AirPrintDriver,
-    context: WorkspaceContext? = nil
+    context: WorkspaceContext? = nil, diagnosticLog: AppLog = .shared,
+    directPreparation: AirPrintPacket.DirectPreparation = .init()
   ) {
+    self.diagnosticLog = diagnosticLog
     let context = context ?? WorkspaceContext()
-    let airPrint = AirPrintBackend(defaults: context.settings.defaults, driver: driver)
+    let airPrint = AirPrintBackend(defaults: context.settings.defaults, driver: driver, space: recovery.space,
+      packetPreparation: directPreparation)
     let service = airPrint.makeQueueService()
     let activity = WindowActivity()
     let device = PrinterSession(
@@ -122,9 +152,9 @@ struct JSONDocument: FileDocument {
       device.printers = [saved.asPrinter(reportedOffline: false)]
       device.installCapabilities(AirPrintBackend.capabilities(supportsDuplex: saved.supportsDuplex))
       device.deviceState = .unknown
-      AppLog.info("App", "launch restored printer=\(saved.name) duplex=\(saved.supportsDuplex)")
+      diagnosticLog.record(.launchWithPrinter)
     } else {
-      AppLog.info("App", "launch no saved printer")
+      diagnosticLog.record(.launchWithoutPrinter)
     }
 
     for publisher in [
@@ -253,9 +283,12 @@ struct JSONDocument: FileDocument {
     pickingPrinter = true
     device.deviceState = .checking
     note = ui("正在连接打印机…", "Connecting to printer…")
-    Task {
-      defer { pickingPrinter = false }
-      guard let picked = await airPrint.driver.pickPrinter(current: airPrint.savedPrinter?.url) else {
+    let generation = windowGeneration
+    pickerTask = Task {
+      defer { if generation == windowGeneration { pickingPrinter = false; pickerTask = nil } }
+      let selection = await airPrint.driver.pickPrinter(current: airPrint.savedPrinter?.url)
+      guard !Task.isCancelled, generation == windowGeneration else { return }
+      guard let picked = selection else {
         device.deviceState = airPrint.savedPrinter == nil ? .unknown : .unreachable
         note = ""
         return
@@ -279,7 +312,7 @@ struct JSONDocument: FileDocument {
       return
     }
     lastSceneRefresh = Date()
-    AppLog.info("Printer", "refresh start automatic=\(automatic)")
+    diagnosticLog.record(.refreshStarted)
     device.refresh(
       automatic: automatic,
       seconds: 28,
@@ -290,7 +323,7 @@ struct JSONDocument: FileDocument {
         if !profile.duplexChoices.contains(self.document.o.duplex) {
           self.document.o.duplex = 1
         }
-        AppLog.info("Printer", "refresh done state=\(self.device.deviceState.label)")
+        self.diagnosticLog.record(.refreshFinished)
       }
     )
   }
@@ -320,7 +353,7 @@ struct JSONDocument: FileDocument {
     )
   }
 
-  private var reviewInputs: ReviewInputs {
+  var reviewInputs: ReviewInputs {
     ReviewInputs(
       job: makeSubmission(),
       documents: document.docs.map(\.id),
@@ -370,12 +403,13 @@ struct JSONDocument: FileDocument {
   func runPendingReviewAction() {
     guard let action = pendingReviewAction else { return }
     pendingReviewAction = nil
-    Task {
+    reviewActionTask?.cancel()
+    reviewActionTask = Task {
       // Let SwiftUI finish dismissing PrintReviewSheet before UIPrintInteractionController starts.
-      try? await Task.sleep(nanoseconds: 150_000_000)
+      do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
       switch action {
       case .directPrint(let snapshot):
-        confirmAndPrint(snapshot)
+        await confirmAndPrint(snapshot)
       case .systemSheet(let snapshot):
         await printViaSystemSheet(snapshot)
       }
@@ -389,37 +423,55 @@ struct JSONDocument: FileDocument {
     errorMessage = nil
     localBusy = true
     note = ui("正在准备系统打印面板…", "Preparing system print panel…")
-    defer { localBusy = false }
+    let generation = windowGeneration
+    defer { if generation == windowGeneration { localBusy = false } }
     do {
-      let packet = try await Task.detached(priority: .userInitiated) {
-        try AirPrintPacket.panel(snapshot)
-      }.value
+      let packet = try await BackgroundPreparation.run { try AirPrintPacket.panel(snapshot) }
+      try Task.checkCancellation()
+      guard generation == windowGeneration else { return }
       note = ""
       guard current(snapshot) else { return }
       let completed = try await airPrint.driver.presentSystemPrintSheet(
         packet: packet, request: snapshot.inputs.job, attempt: snapshot.plan.task)
+      guard generation == windowGeneration, !Task.isCancelled else { return }
       note = completed
         ? ui("已通过系统打印面板提交", "Submitted via system AirPrint panel")
         : ui("已关闭系统打印面板", "System AirPrint panel dismissed")
+    } catch is CancellationError {
+      if generation == windowGeneration { note = "" }
     } catch {
+      guard generation == windowGeneration, !Task.isCancelled else { return }
       note = ""
       errorMessage = error.localizedDescription
     }
   }
 
-  func confirmAndPrint(_ snapshot: ReviewSnapshot) {
+  func confirmAndPrint(_ snapshot: ReviewSnapshot) async {
     guard !busy, jobs.back == nil, !jobs.damagedRecovery else { return }
     guard current(snapshot) else { return }
-    let preflight = snapshot.airPrintCheck()
+    let generation = windowGeneration
+    localBusy = true
+    defer { if generation == windowGeneration { localBusy = false } }
+    let preflight: Preflight
+    do {
+      preflight = try await snapshot.airPrintPreflight()
+      try Task.checkCancellation()
+    } catch is CancellationError { return }
+    catch {
+      if generation == windowGeneration, !Task.isCancelled { activity.error = error.localizedDescription }
+      return
+    }
+    guard generation == windowGeneration, current(snapshot),
+      !activity.busy, jobs.back == nil, !jobs.damagedRecovery else { return }
     guard preflight.errors.isEmpty else {
       let msg = preflight.errors.first ?? ""
-      AppLog.error("Print", "confirmAndPrint blocked by preflight: \(msg)")
+      diagnosticLog.record(.preflightBlocked)
       activity.error = msg
       return
     }
     activity.error = ""
     errorMessage = nil
-    AppLog.info("Print", "confirmAndPrint sheets=\(snapshot.plan.sheets) twoPass=\(snapshot.plan.twoPass) copies=\(snapshot.plan.copies)")
+    diagnosticLog.record(.printPrepared)
     jobs.prepare(snapshot.plan, snapshot.inputs.job, snapshot.docs)
     if snapshot.plan.twoPass {
       activeTab = .jobs
@@ -499,10 +551,17 @@ struct JSONDocument: FileDocument {
     guard !urls.isEmpty, !busy else { return }
     localBusy = true
     note = ui("正在导入文件…", "Importing files…")
-    Task {
-      let outcome = await Task.detached(priority: .userInitiated) {
-        DocumentImporter.importURLs(urls)
-      }.value
+    let generation = windowGeneration
+    fileWork = Task {
+      defer { if generation == windowGeneration { localBusy = false; fileWork = nil } }
+      let worker = Task.detached(priority: .userInitiated) { DocumentImporter.importURLs(urls) }
+      let outcome = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: { worker.cancel() }
+      guard generation == windowGeneration, !Task.isCancelled else {
+        for source in outcome.sources { DocumentImporter.removeLocalCopy(for: source) }
+        return
+      }
       finishImport(outcome)
     }
   }
@@ -534,10 +593,24 @@ struct JSONDocument: FileDocument {
     guard !accepted.isEmpty else { return false }
     localBusy = true
     note = ui("正在导入文件…", "Importing files…")
-    DocumentImporter.loadDrop(accepted) { [weak self] outcome in
-      self?.finishImport(outcome)
+    let generation = windowGeneration
+    dropBatch = DocumentImporter.loadDrop(accepted) { [weak self] outcome in
+      guard let self, self.windowGeneration == generation else {
+        for source in outcome.sources { DocumentImporter.removeLocalCopy(for: source) }
+        return
+      }
+      self.dropBatch = nil
+      self.finishImport(outcome)
     }
     return true
+  }
+
+  func cancelDrop() {
+    guard let batch = dropBatch else { return }
+    dropBatch = nil
+    batch.cancel()
+    localBusy = false
+    note = ""
   }
 
   func removeSources(at offsets: IndexSet) {
@@ -650,20 +723,23 @@ struct JSONDocument: FileDocument {
 
     localBusy = true
     note = ui("正在生成导出 PDF…", "Generating export PDF…")
-    Task {
-      defer { localBusy = false }
+    let generation = windowGeneration
+    fileWork = Task {
+      var published = false
+      defer {
+        if !published { try? FileManager.default.removeItem(at: destination) }
+        if generation == windowGeneration { localBusy = false; fileWork = nil; note = "" }
+      }
       do {
-        try await Task.detached(priority: .userInitiated) {
-          try Renderer.write(docs, faces, options, to: destination)
-        }.value
+        try await BackgroundPreparation.run { try Renderer.write(docs, faces, options, to: destination) }
+        try Task.checkCancellation()
+        guard generation == windowGeneration else { return }
         stagedExportURL = destination
         exportedPDF = ExportedPDF(fileURL: destination)
         showExporter = true
-        note = ""
-      } catch {
-        try? FileManager.default.removeItem(at: destination)
-        errorMessage = error.localizedDescription
-        note = ""
+        published = true
+      } catch is CancellationError {} catch {
+        if generation == windowGeneration { errorMessage = error.localizedDescription }
       }
     }
   }
@@ -690,9 +766,7 @@ struct JSONDocument: FileDocument {
 
   func preparePresetExport() {
     do {
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      let data = try encoder.encode(presets)
+      let data = try context.settings.presetBackup(formatting: [.prettyPrinted, .sortedKeys])
       presetExportDoc = JSONDocument(data: data)
       showPresetExporter = true
     } catch {
@@ -700,29 +774,18 @@ struct JSONDocument: FileDocument {
     }
   }
 
-  func prepareDiagnosticLogExport() {
-    let disk: String
-    do {
-      let bytes = try Platform.availableDiskCapacity(at: FileManager.default.temporaryDirectory)
-      disk = bytes.map { "\($0 / (1024 * 1024)) MiB" } ?? "nil"
-    } catch {
-      disk = "error: \(error.localizedDescription)"
-    }
-    let header = [
-      "TankPrint iPadOS Diagnostics \(Updates.installed)",
-      "Printer: \(airPrint.savedPrinter?.name ?? "none")",
-      "State: \(device.deviceState.label)",
-      "DiskAvailable(tmp): \(disk)",
-      "---",
-      "",
-    ].joined(separator: "\n")
-    logExportDoc = TextLogDocument(text: header + AppLog.readAll())
-    showLogExporter = true
+  func diagnosticCopy() -> DiagnosticCopy {
+    .summary(.iPadOS, selected: airPrint.savedPrinter != nil, state: device.deviceState,
+             options: document.o, copies: document.copies, events: diagnosticLog.counts())
   }
 
   func clearDiagnosticLog() {
-    AppLog.clear()
-    note = ui("诊断日志已清空", "Diagnostic log cleared")
+    do {
+      try diagnosticLog.clear()
+      note = ui("诊断日志已清空", "Diagnostic log cleared")
+    } catch {
+      errorMessage = ui("无法清理旧的本地日志；脱敏副本仍不会包含这些日志。", "Could not clear the old local log. Redacted copies still exclude it.")
+    }
   }
 
   func importPresets(from url: URL) {

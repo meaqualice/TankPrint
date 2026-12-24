@@ -1,5 +1,12 @@
 import PDFKit
 
+private final class VirtualSequence: @unchecked Sendable {
+  private let lock = NSLock()
+  private var index = 0
+  var count: Int { lock.withLock { index } }
+  func next() -> Int { lock.withLock { defer { index += 1 }; return index } }
+}
+
 // Never pass nil to cupsPrintFile2 here. The test process also pins CUPS_SERVER
 // to the ephemeral loopback endpoint before libcups starts.
 @MainActor func checkVirtualQueue() async throws {
@@ -17,14 +24,15 @@ import PDFKit
     canDisableBlankSkipping: true,
     maxCopies: 4, fromQueue: true)
   let automatic: [Int?] = [1, 2, 3, nil, 1001, 1002]
+  let simplex: [Int?] = [1, 2, 3, 1001, 1002]
   let fronts: [Int?] = [1001, 3, 1, 1001, 3, 1]
   let expected: [[Int?]] = [
     automatic, automatic, [1002, nil, 2, 1002, nil, 2], fronts, [2, nil, 1002, 2, nil, 1002],
     fronts,
-    [1002, nil, 2, 1002, nil, 2], [nil], [3], [2, 1002, nil, 2], [1001, 1, 1001, 3, 1],
+    [1002, nil, 2, 1002, nil, 2], [nil], [3], [2, 1002, nil, 2], [1001, 1, 1001, 3, 1], simplex, simplex,
   ]
-  var sent = 0
-  func spool(_ queue: String, _ file: URL, _ args: [String], _ attempt: UUID?) throws -> Int32 {
+  let sent = VirtualSequence()
+  @Sendable func spool(_ queue: String, _ file: URL, _ args: [String], _ attempt: UUID?) throws -> Int32 {
     guard queue == printer.id,
       let http = httpConnect2(
         "127.0.0.1", port, nil, AF_INET, HTTP_ENCRYPTION_NEVER, 1, 3000, nil)
@@ -32,13 +40,13 @@ import PDFKit
     defer { httpClose(http) }
     httpSetTimeout(http, 5, nil, nil)
     guard let pdf = CGPDFDocument(file as CFURL) else { throw Problem("Malformed print PDF") }
-    guard expected.indices.contains(sent), pdf.numberOfPages == expected[sent].count
+    let index = sent.next()
+    guard expected.indices.contains(index), pdf.numberOfPages == expected[index].count
     else { throw Problem("Unexpected job or page count") }
     let labels = try (1...pdf.numberOfPages).flatMap { i in
-      try readTargets(pdf.page(at: i)!, Options(), turned: sent == 5)
+      try readTargets(pdf.page(at: i)!, Options(), turned: index == 5)
     }
-    guard labels == expected[sent] else { throw Problem("Wrong pass \(sent): \(labels)") }
-    sent += 1
+    guard labels == expected[index] else { throw Problem("Wrong pass \(index): \(labels)") }
     let digest = try RecoveryStore.digest(file).base64EncodedString()
     print("payload", pdf.numberOfPages, digest)
     return try Submission.spool(queue, file, args, connection: http, attempt: attempt)
@@ -55,7 +63,7 @@ import PDFKit
   let studio = Studio(
     recovery: RecoveryStore(folder: root.folder.appendingPathComponent("Pending")),
     initialQueue: printer.id, context: WorkspaceContext(defaults: defaults),
-    readJobs: { _ in QueueSnapshot() }, transport: transport)
+    readJobs: { QueueSnapshot.read($0) }, transport: transport)
   studio.docs = [try codedOriginal(1, 3), try codedOriginal(2, 2)]
   studio.printers = [printer]
   studio.installCapabilities(profile)
@@ -78,6 +86,12 @@ import PDFKit
   studio.corrections = FeedProfile(reverseFirst: true, rotateSecond: true)
   try await submit(4, 101)
   try await submit(3, 102)
+  let automaticJobs = studio.history
+  let autoStatuses = QueueSnapshot.read(automaticJobs)
+  precondition(automaticJobs.count == 2 && automaticJobs.allSatisfy {
+    $0.pass == .automatic && $0.attemptID != nil && $0.deviceID == printer.identity
+      && autoStatuses.verifiedState(for: $0) == .completed
+  })
   precondition(studio.back == nil && !studio.recovery.exists)
   for number: Int32 in [103, 105] {
     let enabled = number == 105
@@ -99,7 +113,7 @@ import PDFKit
     studio.applyJobStates([printer.id: [number + 1: .completed]], to: [back.id])
     precondition(studio.back == nil && !studio.recovery.exists)
   }
-  precondition(sent == 6)
+  precondition(sent.count == 6)
   // The receiver reports 107 aborted. Keep one sheet, replace the next
   // (padding / page 3) on new stock, and exclude it in both main streams.
   studio.corrections = FeedProfile(reverseFirst: false, rotateSecond: false)
@@ -133,5 +147,24 @@ import PDFKit
       try await idle(studio)
     }
   }
-  precondition(sent == 11 && !studio.recovery.exists)
+  precondition(sent.count == 11 && !studio.recovery.exists)
+  try await submit(0, 112)
+  let first = studio.history[0]
+  precondition(first.pass == .single && first.attemptID != nil && first.deviceID == printer.identity)
+  await studio.refreshJobs(manual: true)
+  precondition(studio.history[0].state == .pending)
+  for (action, state) in [(JobAction.hold, JobState.held), (.resume, .processing), (.cancel, .canceled)] {
+    studio.control(action, first.id)
+    try await idle(studio)
+    precondition(studio.history[0].state == state, studio.error)
+    if state == .held {
+      precondition(studio.history[0].reportedSheets == nil && studio.history[0].detail == nil)
+    }
+  }
+  studio.retry(first.id)
+  try await idle(studio)
+  let retry = studio.history[0]
+  precondition(sent.count == 13 && retry.number == 113 && retry.attemptID != first.attemptID, studio.error)
+  await studio.refreshJobs(manual: true)
+  precondition(studio.history[0].state == .completed && studio.history[1].retry == nil)
 }

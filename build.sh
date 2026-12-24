@@ -30,8 +30,7 @@ if [[ "${1:-}" == test ]]; then
   build/printer-check
   xcrun swiftc "${flags[@]}" -import-objc-header Sources/macOS/Printing.h Sources/Shared/{Localization,Platform,Core,PrinterModels,Capabilities}.swift Sources/macOS/{Word,PrintersCUPS}.swift Tests/LocalizationCheck.swift -lcups -o build/check-language
   build/check-language
-  xcrun swiftc "${flags[@]}" Sources/Shared/Updates.swift Tests/UpdateCheck.swift -o build/update-check
-  build/update-check
+  ./Tests/update-check.sh
   exit
 fi
 app=build/TankPrint.app

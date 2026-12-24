@@ -1,0 +1,57 @@
+name: Release preflight (no publication)
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_tag:
+        description: 'Optional release tag; defaults to the version in Info.plist'
+        type: string
+        required: false
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'Tools/**'
+      - 'build.sh'
+      - 'Info.plist'
+      - 'Resources/**'
+      - 'Sources/Shared/Localization.swift'
+      - 'Sources/Shared/Updates.swift'
+      - 'Sources/Shared/WorkspaceContext.swift'
+      - 'Sources/macOS/Studio.swift'
+      - 'Sources/macOS/ToolViews.swift'
+      - 'Sources/macOS/WorkspaceViews.swift'
+      - 'Tests/UpdateCheck.swift'
+      - 'Tests/update-check.sh'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'Tools/**'
+      - 'build.sh'
+      - 'Info.plist'
+      - 'Resources/**'
+      - 'Sources/Shared/Localization.swift'
+      - 'Sources/Shared/Updates.swift'
+      - 'Sources/Shared/WorkspaceContext.swift'
+      - 'Sources/macOS/Studio.swift'
+      - 'Sources/macOS/ToolViews.swift'
+      - 'Sources/macOS/WorkspaceViews.swift'
+      - 'Tests/UpdateCheck.swift'
+      - 'Tests/update-check.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      CUPS_SERVER: "127.0.0.1:1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify package, rejection cases and bilingual update checks locally
+        env:
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+        run: ./Tools/release-preflight.sh "$CANDIDATE_TAG"

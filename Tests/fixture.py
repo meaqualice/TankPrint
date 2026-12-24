@@ -28,3 +28,28 @@ with ZipFile(folder/'中文排版.docx') as base, ZipFile(folder/'review.docx','
       <w:p><w:commentRangeStart w:id="0"/><w:r><w:t>ANCHOR55</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>
       <w:p><w:r><w:br w:type="page"/><w:t>PAGE66</w:t></w:r></w:p>
       <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>''')
+
+# An automatic (not page-break-separated) multipage table. The labels bracket a
+# typeset OMML fraction so the PDF regression can measure its *ink*, not just text.
+def run(text, font=None):
+    fonts = ('<w:rFonts w:ascii="{0}" w:hAnsi="{0}" w:eastAsia="{0}"/>'.format(font)
+             if font else '')
+    return f'<w:r><w:rPr>{fonts}<w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+def cell(text):
+    return '<w:tc><w:tcPr><w:tcW w:w="3200" w:type="dxa"/></w:tcPr><w:p>'+run(text)+'</w:p></w:tc>'
+rows = ''.join(
+    '<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="540" w:hRule="atLeast"/></w:trPr>'
+    + cell(f'LROW{i:02}') + cell(f'RROW{i:02}') + '</w:tr>' for i in range(1, 37))
+body = ('<w:p>'+run('KNOWNFONT41','Georgia')+'</w:p><w:p>'
+        +run('MISSINGFONT42','TankPrintMissingFont987')+'</w:p>'
+        +'<w:p>'+run('MATHLEFT17 ')+'<m:oMath><m:f><m:num><m:r><m:t>8</m:t></m:r></m:num>'
+        +'<m:den><m:r><m:t>3</m:t></m:r></m:den></m:f></m:oMath>'+run(' MATHRIGHT19')+'</w:p>'
+        +'<w:tbl><w:tblPr><w:tblW w:w="6400" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>'
+        +'<w:tblGrid><w:gridCol w:w="3200"/><w:gridCol w:w="3200"/></w:tblGrid>'+rows+'</w:tbl>'
+        +'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:left="1134" w:right="1134" w:bottom="1134"/></w:sectPr>')
+with ZipFile(folder/'中文排版.docx') as base, ZipFile(folder/'layout.docx','w') as out:
+    out.writestr('_rels/.rels', base.read('_rels/.rels'))
+    out.writestr('[Content_Types].xml', base.read('[Content_Types].xml'))
+    out.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>'
+                 + body + '</w:body></w:document>')

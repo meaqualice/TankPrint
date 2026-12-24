@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
   convenience init(
     recovery: RecoveryStore = .live, initialQueue: String? = nil,
     context: WorkspaceContext? = nil,
-    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
+    readJobs: @escaping @Sendable ([TrackedJob]) -> QueueSnapshot = { QueueSnapshot.read($0) },
     send: ((Submission, URL) throws -> Int32)? = nil,
     transport: PrintTransport = .live,
     control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
@@ -46,7 +46,7 @@ import UniformTypeIdentifiers
     context.register(document)
     for changes in [
       settings.objectWillChange, activity.objectWillChange, device.objectWillChange,
-      document.objectWillChange, jobs.objectWillChange,
+      document.objectWillChange, jobs.objectWillChange, context.updates.objectWillChange,
     ] {
       changes.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observations)
     }
@@ -222,19 +222,9 @@ import UniformTypeIdentifiers
   func retry(_ id: UUID) { jobs.retry(id) }
   func discardBack() { jobs.discardBack() }
 
-  @Published var checkingUpdate = false
-  @Published var latestRelease: StableVersion?
-  @Published var updateFailed = false
-  func checkUpdates() {
-    guard !checkingUpdate else { return }
-    checkingUpdate = true
-    latestRelease = nil
-    updateFailed = false
-    Task {
-      defer { checkingUpdate = false }
-      do { latestRelease = try await Updates.latest() } catch { updateFailed = true }
-    }
-  }
+  var updateState: UpdateCheckState { context.updates.state }
+  var checkingUpdate: Bool { updateState == .checking }
+  func checkUpdates() { context.updates.check() }
   @Published private(set) var legacyMode = false
   private func reviewedMode(_ settings: Options) -> Options {
     var value = settings
@@ -330,11 +320,22 @@ import UniformTypeIdentifiers
   @Published private(set) var importing = false
   private var importTask: Task<Void, Never>?
   private var conversionID: UUID?
+  // A closed document window still has a retained Studio for reopening.
+  // Cancel only reversible work, never a job already handed to the queue.
+  func windowDidClose() {
+    pendingImports.removeAll()
+    cancelImport()
+    exportTask?.cancel()
+    cancelRefresh()
+    if let id = jobs.preparationID { jobs.cancelPreparation(id) }
+    confirm = false
+  }
+
   func cancelImport() {
     conversionID = nil
     importTask?.cancel()
   }
-  var importFile: (URL) throws -> Source = { try Source(url: $0) }
+  var importFile: @Sendable (URL) throws -> Source = { try Source(url: $0) }
   var fileTimeout: Double = 90
   private func convertDocument(_ url: URL, _ engine: DocumentEngine, _ index: Int, _ count: Int)
     async throws -> WordResult
@@ -342,8 +343,8 @@ import UniformTypeIdentifiers
     let id = UUID()
     conversionID = id
     defer { conversionID = nil }
-    return try await BackgroundRead.run(seconds: 180) { _ in
-      try WordConverter.shared.convert(url, engine: engine) { stage in
+    return try await BackgroundRead.run(seconds: 180) { operation in
+      try WordConverter.shared.convert(url, engine: engine, operation: operation) { stage in
         Task { @MainActor in
           guard self.conversionID == id else { return }
           self.note = tr("%@ · %@ · %@/%@", engine.rawValue, stage, index, count)
@@ -424,6 +425,7 @@ import UniformTypeIdentifiers
     do { return try await convertDocument(url, engine, index, count) } catch let error
       as WordExportFailure
     {
+      try Task.checkCancellation()
       guard LibreOffice.executable != nil else { throw error }
       let alert = NSAlert()
       alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
@@ -696,5 +698,11 @@ import UniformTypeIdentifiers
       try URL.writeBookmarkData(data, to: target)
       note = tr("Added TankPrint to the PDF menu")
     }
+  }
+}
+
+extension Studio {
+  func diagnosticCopy() -> DiagnosticCopy {
+    .summary(.macOS, selected: printer != nil, state: deviceState, options: o, copies: copies)
   }
 }

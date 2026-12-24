@@ -5,11 +5,13 @@ import Foundation
 // Non-owning registrations leave no dangling reservations when a session ends.
 @MainActor final class WorkspaceContext {
   let settings: WorkspaceSettings
+  let updates: UpdateChecker
   let reservations = QueueReservations()
   private let documents = NSHashTable<DocumentSession>.weakObjects()
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, updates: UpdateChecker? = nil) {
     settings = WorkspaceSettings(defaults: defaults)
+    self.updates = updates ?? UpdateChecker()
   }
   func register(_ session: DocumentSession) { documents.add(session) }
   var protectedURLs: [URL] {
@@ -82,6 +84,13 @@ import Foundation
     list.insert(list.remove(at: from), at: dest)
     presets = list
   }
+  // Unlike DiagnosticCopy, this format is intentionally lossless and importable.
+  func presetBackup(formatting: JSONEncoder.OutputFormatting = []) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = formatting
+    return try encoder.encode(presets)
+  }
+
   func importPresets(_ data: Data) throws {
     let items = try JSONDecoder().decode([Preset].self, from: data)
     guard

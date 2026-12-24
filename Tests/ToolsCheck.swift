@@ -1,6 +1,7 @@
 import PDFKit
 
 @MainActor func checkTools() async throws {
+  try await checkDiagnosticPrivacy()
   let temp = try PrintFiles()
   defer { withExtendedLifetime(temp) {} }
   let store = RecoveryStore(folder: temp.folder.appendingPathComponent("Pending"))
@@ -39,7 +40,7 @@ import PDFKit
   s.o.landscape = false
   s.o.up = 4
   precondition(s.previewRequests()[0] != same)
-  let fresh = Source(s.docs[0].document)
+  let fresh = Source(PDFDocument(data: s.docs[0].pdfData()!)!)
   precondition(PreviewRequest(fresh, same.key.pages, same.options) != same)
   let canceled = Task { try await cache.render(same) }
   canceled.cancel()
@@ -51,13 +52,13 @@ import PDFKit
 
   let chart = try TestCharts.make(calibration: false)
   let feed = try TestCharts.make(calibration: true)
-  precondition(chart.document.pageCount == 1 && feed.document.pageCount == 4)
-  let pdf = chart.document.dataRepresentation()!
+  precondition(chart.pageCount == 1 && feed.pageCount == 4)
+  let pdf = chart.pdfData()!
   try pdf.write(to: temp.front)
   try pdf.write(to: URL(fileURLWithPath: "build/TankPrint-Grayscale.pdf"))
-  try feed.document.dataRepresentation()!.write(
+  try feed.pdfData()!.write(
     to: URL(fileURLWithPath: "build/TankPrint-Feed.pdf"))
-  precondition(chart.document.string?.contains("1200") == true)
+  precondition(PDFDocument(data: pdf)?.string?.contains("1200") == true)
   let imported = try Source(url: temp.front)
   let request = Submission(queue: "Test", options: Options(fit: 1), copies: 1)
   func check(_ doc: Source) -> Preflight {
@@ -70,7 +71,7 @@ import PDFKit
   try Data([42]).write(to: temp.front)
   precondition(!check(imported).errors.isEmpty)
   let png = temp.folder.appendingPathComponent("test.png")
-  let image = chart.document.page(at: 0)!.thumbnail(
+  let image = PDFDocument(data: pdf)!.page(at: 0)!.thumbnail(
     of: CGSize(width: 200, height: 300), for: .mediaBox)
   try NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(
     using: .png, properties: [:])!.write(to: png)
@@ -107,7 +108,7 @@ import PDFKit
   precondition(
     repeated.plan.task != expanded.plan.task && repeated.plan.revision == expanded.plan.revision)
   let mismatched = ReviewSnapshot(
-    inputs: expanded.inputs, docs: [Source(feed.document)], plan: expanded.plan)
+    inputs: expanded.inputs, docs: [Source(PDFDocument(data: feed.pdfData()!)!)], plan: expanded.plan)
   precondition(!mismatched.check().errors.isEmpty)
   s.o.duplex = 0
   precondition(s.copies == 1)
@@ -140,12 +141,111 @@ import PDFKit
     Submission.self, from: JSONEncoder().encode(restored.submission))
   precondition(
     saved.feedProfile == nil && !restored.plan.rotateSecond && !restored.plan.reverseFirst)
-  let exported = feed.document.dataRepresentation()!
+  let exported = feed.pdfData()!
   precondition(PDFDocument(data: exported)?.pageCount == 4 && restored.history.isEmpty)
   print("PASS 四页方向样稿、队列隔离、翻转补偿、奇数面补白与多份")
-  let report = InkExperiment.report(printer, request) { _, _ in "successful-ok" }
+  let report = DiagnosticCopy.ink(printer: printer, request: request) { _, _ in 0 }.text
   precondition(report.contains("1200dpi") && report.contains("monochrome"))
   precondition(report.contains(tr("Black ink only") + " · " + tr("Unknown")))
   precondition(report.contains(tr("Physical 1200 dpi") + " · " + tr("Unknown")))
   print("PASS 灰阶、文字、细线和二维码样稿、参数验证与物理证据分离")
+}
+
+
+@MainActor func checkDiagnosticPrivacy() async throws {
+  let folder = try PrintFiles()
+  defer { withExtendedLifetime(folder) {} }
+  let suite = UUID().uuidString
+  let defaults = UserDefaults(suiteName: suite)!
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let secrets = [
+    "PrivateQueue42", "QuietWard42", "fixture-host42.invalid", "/Users/PrivateHome42/",
+    "private-token42", "PrivatePatient42.pdf", "SecretTray42", "PrivatePreset42",
+  ]
+  var options = Options(duplex: 3, up: 4)
+  options.stock = Paper(id: secrets[3] + secrets[5], width: 21000, height: 29700)
+  options.feed = secrets[6]
+  options.mediaType = "stationery\n" + secrets[1]
+  options.dpi = "1200dpi\n" + secrets[5]
+  let queue = secrets[0] + "\nipp://user:" + secrets[4] + "@" + secrets[2] + "/print"
+  let printer = Printer(
+    id: queue, name: secrets[1], isDefault: true, paused: false, accepting: true,
+    reportedOffline: false, network: true, reasons: secrets[5])
+  let studio = Studio(
+    recovery: RecoveryStore(folder: folder.folder.appendingPathComponent("Pending")),
+    initialQueue: queue,
+    context: WorkspaceContext(defaults: defaults), readJobs: { _ in QueueSnapshot() },
+    transport: PrintTransport(
+      list: { [] }, inspect: { _ in (.unknown, PrinterCapabilities()) },
+      spool: { _, _, _ in fatalError("No printing in privacy tests") }))
+  studio.printers = [printer]
+  studio.docs = [Source(PDFDocument(), name: secrets[3] + secrets[5])]
+  let backupPreset = Preset(
+    name: secrets[7], settings: Options(duplex: 1, feed: secrets[6]), queue: queue)
+  studio.presets = [backupPreset]
+  studio.o = options
+  studio.copies = 3
+  studio.deviceState = .ready
+  let summary = studio.diagnosticCopy()
+  let probe = DiagnosticCopy.ink(
+    printer: printer,
+    request: Submission(
+      queue: queue, options: options, copies: 3,
+      profile: PrinterCapabilities(
+        resolutions: [secrets[2], "1200dpi"], colors: [secrets[4], "monochrome"]))
+  ) { mode, direct in direct ? 0x040B : (mode == 2 ? nil : 0) }
+  precondition(summary.text.contains("macOS") && summary.text.contains(tr("Copies: %@", "3")))
+  precondition(probe.text.contains("client-error-attributes-or-values-not-supported"))
+  precondition(probe.text.contains("successful-ok") && probe.text.contains(tr("Unknown")))
+  for copy in [summary, probe] {
+    for secret in secrets {
+      precondition(!copy.text.contains(secret), "Leaked synthetic identifier: \(secret)")
+    }
+    let file = folder.folder.appendingPathComponent("diagnostic-\(copy.id).txt")
+    try DiagnosticTextFile(copy).contents.write(
+      to: file, options: .atomic, originalContentsURL: nil)
+    let actual = try Data(contentsOf: file)
+    precondition(actual == Data(copy.text.utf8))
+  }
+  let backup = try studio.context.settings.presetBackup()
+  studio.presets = []
+  try studio.context.settings.importPresets(backup)
+  precondition(studio.presets == [backupPreset])
+  // A finished probe disappears on selection and a late A result cannot replace a fresh B result,
+  // even when selection has changed twice before any SwiftUI view updates.
+  let report = studio.device.inkReport
+  func wait(_ test: () -> Bool) async throws {
+    for _ in 0..<300 {
+      if test() { return }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    throw Problem("Diagnostic probe did not finish")
+  }
+  report.read { _ in probe }
+  try await wait { !report.running }
+  precondition(report.result?.id == probe.id)
+  studio.device.select("Other")
+  precondition(report.result == nil && !report.running)
+  let started = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0),
+    done = DispatchSemaphore(value: 0)
+  report.read { _ in
+    started.signal()
+    _ = finish.wait(timeout: .now() + 5)
+    done.signal()
+    return probe
+  }
+  try await wait { started.wait(timeout: .now()) == .success }
+  studio.device.select(queue)
+  studio.device.select("Other")
+  report.read { _ in summary }
+  try await wait { !report.running }
+  finish.signal()
+  try await wait { done.wait(timeout: .now()) == .success }
+  precondition(report.result?.id == summary.id && summary.text.contains(tr("Copies: %@", "3")))
+  report.read { _ in throw Problem(secrets[3] + secrets[5]) }
+  try await wait { !report.running }
+  precondition(report.result == nil && report.error.contains(secrets[5]))
+  print(
+    "PASS P2-4 macOS: preview/export byte parity, private fields omitted, backup intact, stale and failed reports unshareable"
+  )
 }

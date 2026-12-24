@@ -89,6 +89,12 @@
 		A57A97A7B376CB6E3C6B0338 = {
 			isa = PBXBuildFile; fileRef = B84E8CD6AC157B55AF0965DA;
 		};
+		AA0740000000000000000D11 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiagnosticCopy.swift"; sourceTree = "<group>";
+		};
+		AA0740000000000000000D12 = {
+			isa = PBXBuildFile; fileRef = AA0740000000000000000D11;
+		};
 		678F2A9BAB025E86E5558A65 = {
 			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PrintingTools.swift"; sourceTree = "<group>";
 		};
@@ -231,6 +237,7 @@
 				9ACF74189FC88FAD777DA334,
 				1A2A1B6B516BA7AF722CA869,
 				B84E8CD6AC157B55AF0965DA,
+				AA0740000000000000000D11,
 				678F2A9BAB025E86E5558A65,
 				BE57216D8125C7749AF37713,
 				AC6CF628DFE63A6E36040034,
@@ -310,6 +317,7 @@
 				05B465864EA5BE428197E350,
 				583EA9CBDAF18CAA8258DE2D,
 				A57A97A7B376CB6E3C6B0338,
+				AA0740000000000000000D12,
 				307DF1BC9687ABF0945EE1D1,
 				667C916A49E2FD4BA9BFB0D7,
 				29A2066D296D6F7546E00448,
@@ -434,7 +442,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -444,7 +452,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.3;
+				MARKETING_VERSION = 0.7.4;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -459,7 +467,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -469,7 +477,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.3;
+				MARKETING_VERSION = 0.7.4;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

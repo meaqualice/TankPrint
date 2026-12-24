@@ -146,9 +146,10 @@ private final class PaperlessQueue {
   // A known physical stack can differ from both the plan and scheduler counts.
   let batch = session("batch")
   func sample(_ pages: Int) -> Source {
+    let original = PDFDocument(data: source.pdfData()!)!
     let document = PDFDocument()
     for i in 0..<pages {
-      document.insert(source.document.page(at: i % 4)!.copy() as! PDFPage, at: i)
+      document.insert(original.page(at: i % 4)!.copy() as! PDFPage, at: i)
     }
     return Source(document, name: "\(pages).pdf")
   }

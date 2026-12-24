@@ -62,7 +62,7 @@ struct PrintReview: View {
         if original == nil { original = snapshot.inputs }
         var result: Preflight
         do {
-          result = try await BackgroundRead.run(seconds: 90) { _ in snapshot.check() }
+          result = try await BackgroundRead.run(seconds: 90) { op in snapshot.check(cancelled: { op.isCancelled }) }
         } catch is CancellationError { return } catch {
           result = Preflight(failure: error.localizedDescription)
         }
@@ -79,14 +79,18 @@ struct PrintReview: View {
   let panel = NSSavePanel()
   panel.allowedContentTypes = [.pdf]
   panel.nameFieldStringValue = chart.name
-  if panel.runModal() == .OK, let url = panel.url, let data = chart.document.dataRepresentation() {
+  if panel.runModal() == .OK, let url = panel.url, let data = chart.pdfData() {
     try data.write(to: url, options: .atomic)
   }
 }
 
 struct InkLab: View {
   @ObservedObject var s: Studio
-  @StateObject private var experiment = QueueReport()
+  @ObservedObject private var experiment: ReadReport<DiagnosticCopy>
+  init(s: Studio) {
+    self.s = s
+    experiment = s.device.inkReport
+  }
   var body: some View {
     Section(tr("Ink and resolution")) {
       Text(tr("Independent IPP checks without document data")).foregroundStyle(.secondary)
@@ -105,17 +109,14 @@ struct InkLab: View {
         experiment.read(seconds: 35) { _ in check(printer, request) }
       }.disabled(!experiment.running && (s.printer == nil || s.readingCapabilities))
       if experiment.running { ProgressView().controlSize(.small) }
-      if !experiment.text.isEmpty {
-        Text(experiment.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-        Button(tr("Export experiment…")) {
-          let panel = NSSavePanel()
-          panel.nameFieldStringValue = "TankPrint-IPP.txt"
-          if panel.runModal() == .OK, let url = panel.url {
-            s.attempt { try experiment.text.write(to: url, atomically: true, encoding: .utf8) }
-          }
-        }
+      if !experiment.error.isEmpty { Text(experiment.error).foregroundStyle(.secondary) }
+      if let copy = experiment.result {
+        Text(verbatim: copy.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        DiagnosticPreviewButton(label: tr("Preview experiment copy…"), filename: "TankPrint-IPP.txt") { copy }
+          .id(copy.id)
       }
     }.onChange(of: s.submission) { _, _ in experiment.cancel() }
+      .onChange(of: s.language) { _, _ in experiment.cancel() }
       .onDisappear { experiment.cancel() }
   }
 }
@@ -125,19 +126,16 @@ struct UpdateSection: View {
   var body: some View {
     Section(tr("Software updates")) {
       LabeledContent(tr("Installed version"), value: Updates.installed)
+      let state = s.updateState
       HStack {
-        Button(tr("Check for Updates…")) { s.checkUpdates() }.disabled(s.checkingUpdate)
-        if s.checkingUpdate { ProgressView().controlSize(.small) }
+        Button(state.buttonTitle) { s.checkUpdates() }.disabled(state == .checking)
+        if state == .checking { ProgressView().controlSize(.small) }
       }
-      if let latest = s.latestRelease, let current = StableVersion(Updates.installed) {
-        if current < latest {
-          Link(tr("View TankPrint %@ on GitHub", latest), destination: latest.page)
-        } else {
-          Text(tr("Up to date. Latest stable version: %@", latest))
-        }
-      } else if s.updateFailed {
-        Text(tr("Could not check for updates. Try again later.")).foregroundStyle(.orange)
-        Link(tr("Open GitHub Releases"), destination: Updates.releases)
+      if let message = state.message {
+        Text(message).foregroundStyle(state.isFailure ? Color.orange : Color.primary)
+      }
+      if let link = state.link {
+        Link(link.title, destination: link.url)
       }
       Text(tr("Checks GitHub only when requested. Download and install updates manually."))
         .font(.caption).foregroundStyle(.secondary)

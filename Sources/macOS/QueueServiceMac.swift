@@ -9,7 +9,7 @@ extension WorkspaceSettings {
 
 extension QueueService {
   init(
-    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot = QueueSnapshot.read,
+    readJobs: @escaping @Sendable ([TrackedJob]) -> QueueSnapshot = { QueueSnapshot.read($0) },
     send: ((Submission, URL) throws -> Int32)? = nil,
     transport: PrintTransport = .live,
     control: @escaping (JobAction, TrackedJob) throws -> Void = { try $0.run($1) }
@@ -32,20 +32,20 @@ extension QueueDiagnostics {
     ink: { InkExperiment.run($0, $1) })
 }
 
-extension InkExperiment {
-  static func run(_ printer: Printer, _ request: Submission) -> String {
+enum InkExperiment {
+  static func run(_ printer: Printer, _ request: Submission) -> DiagnosticCopy {
     let dest = cupsGetNamedDest(nil, printer.id, nil)
     defer { if let dest { cupsFreeDests(1, dest) } }
     var offline = false
-    return report(printer, request) { mode, device in
+    return DiagnosticCopy.ink(printer: printer, request: request) { mode, device in
       guard let dest, !(device && offline),
         let response = tp_query(dest, device ? 1 : 0, mode)
       else {
         if device { offline = true }
-        return tr("Unknown")
+        return nil
       }
       defer { ippDelete(response) }
-      return String(cString: ippErrorString(ippGetStatusCode(response)))
+      return Int(ippGetStatusCode(response).rawValue)
     }
   }
 }

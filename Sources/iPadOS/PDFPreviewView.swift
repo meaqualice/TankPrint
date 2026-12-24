@@ -92,17 +92,14 @@ struct OriginalThumbnail: View {
     .clipShape(RoundedRectangle(cornerRadius: 6))
     .task(id: "\(source.id.uuidString)-\(page)") {
       image = nil
-      let rendered = await Task.detached(priority: .utility) {
-        autoreleasepool {
-          source.drawLock.withLock {
-            source.document.page(at: page)?.thumbnail(
-              of: CGSize(width: 152, height: 192), for: .cropBox)
-          }
+      let doc = source, index = page
+      do {
+        let data = try await BackgroundRead.run(seconds: 30) { _ in
+          autoreleasepool { doc.thumbnailData(page: index, size: CGSize(width: 152, height: 192)) }
         }
-      }.value
-      if !Task.isCancelled {
-        image = rendered
-      }
+        try Task.checkCancellation()
+        image = data.flatMap { UIImage(data: $0) }
+      } catch { /* A new page or a closed view doesn't need this thumbnail. */ }
     }
   }
 }
@@ -129,15 +126,16 @@ struct ImposedThumbnail: View {
     .task(id: request.key) {
       image = nil
       guard let data = try? await cache.render(request) else { return }
-      let rendered = await Task.detached(priority: .utility) {
-        autoreleasepool {
-          PDFDocument(data: data)?.page(at: 0)?.thumbnail(
-            of: CGSize(width: 152, height: 192), for: .mediaBox)
+      do {
+        let bytes = try await BackgroundRead.run(seconds: 30) { _ in
+          autoreleasepool {
+            PDFDocument(data: data)?.page(at: 0)?.thumbnail(
+              of: CGSize(width: 152, height: 192), for: .mediaBox).pngData()
+          }
         }
-      }.value
-      if !Task.isCancelled {
-        image = rendered
-      }
+        try Task.checkCancellation()
+        image = bytes.flatMap { UIImage(data: $0) }
+      } catch { /* The next page owns its own request. */ }
     }
   }
 }

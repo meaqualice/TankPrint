@@ -1,6 +1,15 @@
 import Combine
 import PDFKit
 
+private final class SessionCanceledID: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: Int32?
+  var value: Int32? {
+    get { lock.withLock { stored } }
+    set { lock.withLock { stored = newValue } }
+  }
+}
+
 @MainActor func checkSessionBoundaries() async throws {
   let root = try PrintFiles()
   let suite = "TankPrint.tests." + UUID().uuidString
@@ -53,16 +62,19 @@ import PDFKit
     spool: { _, _, _ in fatalError("Unexpected spool call") })
   // Read and write these counters only across synchronized, completed actions.
   var sent = [String]()
-  var canceled: Int32?
+  let canceled = SessionCanceledID()
   let service = QueueService(
     diagnostics: QueueDiagnostics(
       options: { id, _ in "options " + id }, pending: { id, _ in "pending " + id },
-      ink: { printer, _ in "ink " + printer.id }),
+      ink: { printer, request in
+        precondition(printer.id == "Office" && request.queue == "Office")
+        return .unsupportedProbe
+      }),
     readJobs: { active in
       var snapshot = QueueSnapshot()
       for job in active {
         snapshot.states[job.queue, default: [:]][job.number] =
-          job.number == canceled ? .canceled : .pending
+          job.number == canceled.value ? .canceled : .pending
       }
       return snapshot
     },
@@ -72,7 +84,7 @@ import PDFKit
     }, transport: transport,
     control: { action, job in
       precondition(action == .cancel)
-      canceled = job.number
+      canceled.value = job.number
     })
   func window(_ name: String) -> Studio {
     Studio(
@@ -171,7 +183,7 @@ import PDFKit
   let options = try query.options(quick.queue, BlockOperation())
   let pending = try query.pending(main.queue, BlockOperation())
   precondition(options == "options OFFICE" && pending == "pending Office")
-  precondition(query.ink(main.printer!, main.submission) == "ink Office")
+  precondition(query.ink(main.printer!, main.submission).text == DiagnosticCopy.unsupportedProbe.text)
   print("PASS P2-1 注入设备及诊断服务，切换队列丢弃迟到能力，窗口间互不影响")
 
   quick.o = Options(color: 0)
@@ -195,7 +207,7 @@ import PDFKit
   precondition(main.frontJob?.state == .pending)
   main.control(.cancel, front.id)
   try await idle(main)
-  precondition(canceled == front.number && main.back != nil && main.recovery.exists)
+  precondition(canceled.value == front.number && main.back != nil && main.recovery.exists)
   quick.printJob()
   precondition(!quick.busy && quick.history.isEmpty)
   main.discardBack()

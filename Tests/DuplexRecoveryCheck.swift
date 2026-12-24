@@ -61,7 +61,7 @@ private final class RecoveryQueue {
   let fm = FileManager.default
   let name = "private-source-\(UUID()).pdf"
   let original = root.folder.appendingPathComponent(name)
-  try TestCharts.make(calibration: true).document.dataRepresentation()!.write(to: original)
+  try TestCharts.make(calibration: true).pdfData()!.write(to: original)
   let src = try Source(url: original)
   let options = Options(color: 0, duplex: 1, landscape: true)
   let plan = DuplexPlanner(

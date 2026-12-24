@@ -53,9 +53,10 @@ private final class FakeQueue {
   let fake = FakeQueue()
   let s = fake.session(store)
   s.sample()
-  let doc = s.docs[0].document
+  let doc = PDFDocument(data: s.docs[0].pdfData()!)!
   while doc.pageCount > 10 { doc.removePage(at: 10) }
-  s.docs.append(Source(doc))
+  let tenPages = doc.dataRepresentation()!
+  s.docs = [Source(doc), Source(PDFDocument(data: tenPages)!)]
   s.pageMode = .ranges
   s.rangeText = "8-12"
   s.editQueue { $0.reverse() }
@@ -175,7 +176,7 @@ private final class FakeQueue {
         accepting: true, reportedOffline: false, network: true)
     ]
     studio.sample()
-    studio.docs.append(Source(studio.docs[0].document))
+    studio.docs.append(Source(PDFDocument(data: studio.docs[0].pdfData()!)!))
     studio.pageMode = .ranges
     studio.rangeText = "1-5,33-35"
     studio.copies = 3

@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import threading
+import uuid
 
 
 def field(tag, name, value):
@@ -75,11 +76,23 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             for number, (job, _) in self.server.jobs.items():
                 reply += b'\2' + field(0x21, 'job-id', struct.pack('>I', number))
                 reply += field(0x42, 'job-name', job['job-name'])
-                reply += field(0x23, 'job-state', struct.pack('>I', 8 if number == 107 else 9))
+                reply += field(0x23, 'job-state', struct.pack('>I', self.server.states.get(number, 9)))
                 reply += field(0x45, 'job-printer-uri',
                                f'ipp://127.0.0.1:{self.server.server_port}/printers/TankPrintLoopback'.encode())
         elif operation == 9:  # Get-Job-Attributes
-            reply += b'\2' + field(0x21, 'job-media-sheets-completed', struct.pack('>I', 6))
+            number = int(attrs['job-uri'].rsplit(b'/', 1)[-1])
+            name = self.server.jobs[number][0]['job-name']
+            if number == 112 and self.server.states[number] == 4:
+                # Simulate a different detail response after a matched Get-Jobs.
+                name = b'Unrelated job'
+            reply += b'\2' + field(0x42, 'job-name', name)
+            reply += field(0x21, 'job-media-sheets-completed', struct.pack('>I', 6))
+        elif operation in (8, 12, 13):  # Cancel/Hold/Release-Job
+            number = int.from_bytes(attrs['job-id'], 'big')
+            assert self.path == '/printers/TankPrintLoopback' and number == 112
+            assert attrs['printer-uri'].endswith(b'/printers/TankPrintLoopback')
+            self.server.controls.append(operation)
+            self.server.states[number] = {8: 7, 12: 4, 13: 5}[operation]
         elif operation == 5:  # Create-Job
             number = 101 + len(self.server.jobs)
             self.server.jobs[number] = [attrs, None]
@@ -102,6 +115,8 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 def main():
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Receiver) as server:
         server.jobs = {}
+        server.states = {107: 8, 112: 3}
+        server.controls = []
         port = str(server.server_port)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -110,27 +125,30 @@ def main():
                            check=True, timeout=45, stdout=subprocess.PIPE, text=True)
         finally:
             server.shutdown()
-        assert sorted(server.jobs) == list(range(101, 112))
+        assert sorted(server.jobs) == list(range(101, 114))
+        assert server.controls == [12, 13, 8]
         payloads = [line.split() for line in result.stdout.splitlines() if line.startswith('payload ')]
-        assert len(payloads) == 11, payloads
+        assert len(payloads) == 13, payloads
         for number, (attrs, document) in server.jobs.items():
             digest = base64.b64encode(hashlib.sha256(document).digest()).decode()
-            assert payloads[number-101] == ['payload', str({108: 1, 109: 1, 110: 4, 111: 5}.get(number, 6)), digest]
-            expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number <= 102 else 1), 'media': b'iso_a4_210x297mm',
+            assert payloads[number-101] == ['payload', str({108: 1, 109: 1, 110: 4, 111: 5, 112: 5, 113: 5}.get(number, 6)), digest]
+            expected = {'skip-blank-pages': b'\x00', 'copies': struct.pack('>I', 2 if number <= 102 or number >= 112 else 1), 'media': b'iso_a4_210x297mm',
                         'sides': {101: b'two-sided-short-edge', 102: b'two-sided-long-edge'}.get(number, b'one-sided'),
                         'outputorder': b'normal', 'number-up': struct.pack('>I', 1), 'print-quality': struct.pack('>I', 5),
                         'media-type': b'stationery', 'media-source': b'tray-1',
                         'printer-resolution': struct.pack('>IIB', 600, 600, 3),
                         'print-color-mode': b'color', 'print-scaling': b'none'}
+            if number >= 112:
+                del expected['skip-blank-pages']  # simplex needn't disable blank skipping
             for key, value in expected.items():
                 assert attrs.get(key) == value, (number, key, attrs)
             assert document.startswith(b'%PDF') and b'%%EOF' in document[-2048:]
-        assert server.jobs[101][0]["job-name"] == b"TankPrint"
-        manual = {server.jobs[n][0]["job-name"] for n in range(103, 112)}
-        assert len(manual) == 9 and all(name.startswith(b"TankPrint-") for name in manual)
-        assert server.jobs[102][0]['job-name'] == b'TankPrint'
+        names = {attrs['job-name'].decode('ascii') for attrs, _ in server.jobs.values()}
+        assert len(names) == len(server.jobs)
+        for name in names:
+            assert name == "TankPrint-" + str(uuid.UUID(name.removeprefix("TankPrint-"))).upper()
         assert all(server.jobs[n][1] != server.jobs[n+1][1] for n in (103, 105))
-    print('PASS loopback IPP: libcups both automatic edges and four manual passes plus T12 abort, blank repair and filtered continuation, decoded PDF labels and digests, attempt titles, Get-Jobs and job attributes')
+    print('PASS loopback IPP: libcups both automatic edges and four manual passes plus T12 abort, blank repair and filtered continuation, decoded PDF labels and digests, unique receipt per pass, Get-Jobs/attributes, simplex hold/release/cancel and verified retry')
 
 
 if __name__ == '__main__':

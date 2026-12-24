@@ -6,6 +6,24 @@ import SwiftUI
   static let root = try! PrintFiles()
   static var started = false
 
+  // Hold each request until the real menu has been revalidated. Nothing here
+  // contacts the network; this exercises the app menu and shared window state.
+  @MainActor private final class MenuUpdates {
+    var requests = 0
+    var pending: CheckedContinuation<StableVersion, Error>?
+    func fetch() async throws -> StableVersion {
+      precondition(pending == nil, "Duplicate menu or window request")
+      requests += 1
+      return try await withCheckedThrowingContinuation { pending = $0 }
+    }
+    func finish(_ result: Result<StableVersion, Error>) {
+      let response = pending!
+      pending = nil
+      response.resume(with: result)
+    }
+  }
+  private static let menuUpdates = MenuUpdates()
+
   static func workspace() -> Workspace {
     let printer = Printer(
       id: "Simulated", name: "Test queue", isDefault: true, paused: false,
@@ -14,7 +32,8 @@ import SwiftUI
     let transport = PrintTransport(
       list: { [printer] }, inspect: { _ in (.ready, caps) },
       spool: { _, _, _ in fatalError("Unexpected submission") })
-    let context = WorkspaceContext()
+    let checker = UpdateChecker(installed: "0.8.0") { try await menuUpdates.fetch() }
+    let context = WorkspaceContext(updates: checker)
     func session(_ folder: String) -> Studio {
       let store = RecoveryStore(
         folder: root.folder.appendingPathComponent(folder),
@@ -52,7 +71,7 @@ import SwiftUI
       do {
         try await run(pair, open: open)
         print(
-          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, stale review, mismatch, recovery guide, queue reservation, close and job manager"
+          "PASS AppKit windows: recovery, open PDF, focus, Command-P, cancel, stale review, mismatch, recovery guide, queue reservation, close, job manager and update menu retry"
         )
         fflush(stdout)
         exit(0)
@@ -83,8 +102,9 @@ import SwiftUI
       func state(_ s: Studio) -> String {
         "window=\(s.sceneWindow?.title ?? "-") idle=\(s.idle) reading=\(s.readingCapabilities) duplexChoice=\(s.requiresDuplexChoice)"
       }
+      let updates = "main=\(m.updateState), quick=\(q.updateState), tab=\(m.tab), requests=\(menuUpdates.requests), pending=\(menuUpdates.pending != nil), menuEnabled=\(String(describing: updateItem()?.isEnabled))"
       throw Problem(
-        "\(name) timed out. commands=\(commands), main=\(state(m)), quick=\(state(q)), active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
+        "\(name) timed out. updates={\(updates)}, commands=\(commands), main=\(state(m)), quick=\(state(q)), active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
       )
     }
     func key(_ text: String, _ code: UInt16, _ command: Bool, _ w: NSWindow) throws -> NSEvent {
@@ -233,12 +253,65 @@ import SwiftUI
     try await checkPrint(main, m, q)
     q.busy = false
     try await checkPrint(reopened, q, m)
+    // Close the actual NSWindow while a reversible export is waiting on
+    // source verification. No real printer, print panel or destination change.
+    let began = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+    defer { resume.signal() }
+    var held = q.docs[0]
+    held.external = ExternalSource(url: root.front, verify: {
+      began.signal()
+      _ = resume.wait(timeout: .now() + 15)
+    }, payload: 0)
+    q.docs = [held]
+    let destination = root.folder.appendingPathComponent("closed-window.pdf")
+    let sentinel = Data([0x19])
+    try sentinel.write(to: destination)
+    q.prepareExport(to: destination)
+    try await wait("export started in Quick Print") { began.wait(timeout: .now()) == .success }
     reopened.performClose(nil)
-    try await wait("close quick") { !reopened.isVisible }
+    try await wait("close quick and cancel only its export") {
+      !reopened.isVisible && !q.busy && q.exportTask == nil
+    }
+    let contents = try Data(contentsOf: destination)
+    guard contents == sentinel else { throw Problem("Closed window overwrote its export") }
     open("jobs")
     try await wait("job manager") { window("Print Jobs") != nil }
     guard q.history.first?.number == 901, m.history.isEmpty, !q.recovery.exists else {
       throw Problem("Lost history or unexpected submission")
+    }
+
+    // Enter through the same App menu action users click. The preferences
+    // action in the other window cannot start a second request in flight.
+    func updateItem() -> NSMenuItem? {
+      guard let menu = NSApp.mainMenu?.items.first?.submenu else { return nil }
+      // SwiftUI supplies validation lazily when AppKit opens the menu.
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      return menu.items.first { $0.title == tr("Check for Updates…") }
+    }
+    func clickUpdate() async throws {
+      try await wait("enable update menu") { updateItem()?.isEnabled == true }
+      guard let item = updateItem(), let menu = item.menu else { throw Problem("No update menu item") }
+      menu.performActionForItem(at: menu.index(of: item))
+    }
+    try await clickUpdate()
+    try await wait("shared loading state and disabled update menu") {
+      m.tab == 5 && m.checkingUpdate && q.checkingUpdate && menuUpdates.pending != nil
+        && updateItem()?.isEnabled == false
+    }
+    q.checkUpdates()
+    guard menuUpdates.requests == 1 else { throw Problem("Duplicated update request") }
+    menuUpdates.finish(.failure(URLError(.notConnectedToInternet)))
+    try await wait("both windows report offline") {
+      m.updateState == .failed(.offline) && q.updateState == m.updateState
+    }
+    try await clickUpdate()
+    try await wait("second update request") { menuUpdates.pending != nil }
+    let stable = StableVersion("0.8.1")!
+    menuUpdates.finish(.success(stable))
+    try await wait("successful menu retry") {
+      m.updateState == .available(stable) && q.updateState == m.updateState
+        && updateItem()?.isEnabled == true && menuUpdates.requests == 2
     }
   }
 }

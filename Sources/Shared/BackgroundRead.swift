@@ -13,7 +13,7 @@ enum BackgroundRead {
     return q
   }()
 
-  static func run<T>(seconds: Double, _ work: @escaping (BlockOperation) throws -> T) async throws
+  static func run<T: Sendable>(seconds: Double, _ work: @escaping @Sendable (BlockOperation) throws -> T) async throws
     -> T
   {
     try Task.checkCancellation()
@@ -45,10 +45,30 @@ enum BackgroundRead {
   }
 }
 
+// Unlike BackgroundRead, cancellation propagates into the synchronous Swift
+// renderer and the caller waits for it to stop before cleaning its output.
+enum BackgroundPreparation {
+  static func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try Task.checkCancellation()
+    let worker = Task.detached(priority: .userInitiated) {
+      try Task.checkCancellation()
+      return try work()
+    }
+    return try await withTaskCancellationHandler {
+      let value = try await worker.value
+      try Task.checkCancellation()
+      return value
+    } onCancel: { worker.cancel() }
+  }
+}
+
 // For informational queries only. Changing the selected printer invalidates
 // both the running read and its result, even when switching back to the same ID.
-@MainActor final class QueueReport: ObservableObject {
-  @Published private(set) var text = ""
+typealias QueueReport = ReadReport<String>
+
+@MainActor final class ReadReport<Value: Sendable>: ObservableObject {
+  @Published private(set) var result: Value?
+  @Published private(set) var error = ""
   @Published private(set) var running = false
   private var task: Task<Void, Never>?
   private var generation = 0
@@ -58,10 +78,11 @@ enum BackgroundRead {
     task?.cancel()
     task = nil
     running = false
-    text = ""
+    result = nil
+    error = ""
   }
 
-  func read(seconds: Double = 12, _ work: @escaping (BlockOperation) throws -> String) {
+  func read(seconds: Double = 12, _ work: @escaping @Sendable (BlockOperation) throws -> Value) {
     cancel()
     let id = generation
     running = true
@@ -74,11 +95,15 @@ enum BackgroundRead {
       }
       do {
         let output = try await BackgroundRead.run(seconds: seconds, work)
-        if id == generation { text = output }
+        if id == generation { result = output }
       } catch is CancellationError {
       } catch {
-        if id == generation { text = error.localizedDescription }
+        if id == generation { self.error = error.localizedDescription }
       }
     }
   }
+}
+
+extension ReadReport where Value == String {
+  var text: String { result ?? error }
 }

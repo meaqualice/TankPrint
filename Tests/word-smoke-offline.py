@@ -42,6 +42,25 @@ print('free' if case == 'free' else 'busy')
 
 
 class WordSmoke(unittest.TestCase):
+    @unittest.skipUnless(Path("/usr/bin/osascript").exists(), "pure AppleScript on macOS")
+    def test_owned_addresses_do_not_target_other_names(self):
+        # Evaluate only the pure address handlers, without any application terminology
+        # or Apple events to Word. Real documents are not a test fixture.
+        source = (SCRIPT.parent.parent / "Resources/Word.applescript").read_text()
+        pure = source.split("-- END PURE SCRATCH ADDRESS", 1)[0]
+        self.assertNotIn("tell application", pure)
+        stem = "TP-550E8400-E29B-41D4-A716-446655440000"
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "identity.applescript"
+            script.write_text(pure + "\non run argv\nset x to my expectedJobFile(item 1 of argv, item 2 of argv)\nif x is missing value then return \"rejected\"\nreturn x\nend run\n")
+            for name in [stem + ".docx", stem + ".pdf", "TP-personal.docx", stem + ".docx.pdf",
+                         "../" + stem + ".pdf", stem.replace("E29B", "Z29B") + ".docx"]:
+                result = subprocess.run(["/usr/bin/osascript", str(script), "/tmp/test-only", name],
+                                        capture_output=True, check=True, text=True)
+                expected = ("/tmp/test-only/" + stem + "/" + name
+                            if name in (stem + ".docx", stem + ".pdf") else "rejected")
+                self.assertEqual(result.stdout.strip(), expected)
+
     def run_case(self, case, expected, cancel=False, shared=False):
         with tempfile.TemporaryDirectory(prefix="tankprint-smoke-offline-") as d:
             base = Path(d).resolve()

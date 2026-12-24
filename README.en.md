@@ -2,7 +2,7 @@
 
 # TankPrint
 
-[简体中文](README.md) · **English** · **[v0.7.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.4)** · macOS 14+ / iPadOS 17+ (source) · [MITNC-1.0](LICENSE)
+[简体中文](README.md) · **English** · **Public stable release [v0.7.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.4)** · macOS 14+ / iPadOS 17+ (source) · [MITNC-1.0](LICENSE)
 
 TankPrint is a native Apple-platform printing tool for cross-document page selection, layout preview, imposition, PDF export and duplex printing. It uses existing CUPS queues on macOS and system AirPrint on iPadOS. No replacement driver is required; available settings depend on the printer's capabilities.
 
@@ -29,12 +29,19 @@ Use Check for Updates… to find the [latest stable GitHub release](https://gith
 - **Performance and reliability:** background preflight and previews, cancellation and stale-result protection, and disk budgeting. macOS simplex and automatic duplex validate printer fingerprints and unique job identity. Full-resolution JPEG and supported 8-bit SDR PNG preserve color and orientation, including alpha transparency in PNG; other encodings keep their previous path.
 - **Privacy:** conversion and layout run locally. Both platforms offer redacted diagnostic previews and exports; restorable preset backups require separate consent. The interface supports English and Simplified Chinese.
 
+## Development progress: v0.8.0 (build 18, unreleased)
+
+- **Word (P2-3):** Word 16.108.2 resumed local PDF export after a normal quit and relaunch, without updating Word or expanding permissions; the default printer configuration matched its original state after diagnosis. Actual Word and LibreOffice exports of the same synthetic fixtures both produced two pages; fonts, cross-page tables, formula ink and review markers passed inspection, with rendering differences retained. The internal root cause is unknown. If -1708 recurs, save your documents, quit Word completely with ⌘Q, and explicitly retry in TankPrint. It never quits Word or switches engines automatically.
+- **iPadOS (M4):** AppIcon, bilingual offline privacy disclosure, export-compliance configuration and unsigned device archive passed engineering checks. Rotation, compact split-width layout, large-document previews, first-time printer selection, offline reconnection and error messages are implemented. All five simulator UI tests passed, including an actual 367pt window; genuine two-app side-by-side tiling remains unverified.
+- **Verification:** Local paperless regression returned 139 PASS entries and all ten simulated Word smoke tests passed. Strict concurrency checks on both platforms, dual-SDK iPad builds and macOS universal-package preflight passed. Physical iPad/printer tests, Apple signing/notarization and TestFlight distribution remain open. No physical print jobs were submitted.
+
+[Full candidate verification](docs/v0.8.0-candidate.md) · [Word verification](docs/docx-v080.md) · [Roadmap](TODO.md)
+
 ## Usage and known limits
 
 - Choose **Try 32-Page Sample**, then press ⌘S to export a PDF without sending a print job. Use ⌘P to review paper, copies, page order and binding before printing. If receipt or sheet count is uncertain, check the printer and job status before resending.
 - The iPad system AirPrint panel is for single-pass jobs only. The prepared PDF already includes all copies: keep one copy and all pages in the panel, and verify the printer.
-- Word 16.108.2 returned -1708 during synthetic-fixture PDF export, leaving live dual-engine layout comparison unverified. Explicitly choose Use LibreOffice as a fallback and review fonts, formulas, revisions and page breaks. Broad disk access is not needed.
-- This release passed macOS/iPadOS builds, GitHub CI, paperless regressions and universal package checks. Eleven local iPad simulator stress runs peaked at 225.8 MiB RSS (256 MiB limit). This is not evidence of hardware memory behavior, physical output or actual ink color; no physical jobs were submitted in this round. [Verification details](docs/v0.7.4-verification.md)
+- The public v0.7.4 package does not include the recovery workflow above. If conversion fails, explicitly choose Use LibreOffice and review fonts, formulas, revisions and page breaks. Broad disk access is not needed. [v0.7.4 release verification](docs/v0.7.4-verification.md)
 
 ## Build and test
 

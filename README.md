@@ -2,7 +2,7 @@
 
 # TankPrint
 
-**简体中文** · [English](README.en.md) · **[v0.7.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.4)** · macOS 14+ / iPadOS 17+（源码） · [MITNC-1.0](LICENSE)
+**简体中文** · [English](README.en.md) · **公开稳定版 [v0.7.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.4)** · macOS 14+ / iPadOS 17+（源码） · [MITNC-1.0](LICENSE)
 
 TankPrint 是一款原生 Apple 平台打印工具，支持跨文件选页、预览、拼版、PDF 导出和双面打印。macOS 使用现有 CUPS 打印队列，iPadOS 使用系统 AirPrint；无需替换打印机驱动，实际打印选项取决于设备能力。
 
@@ -29,12 +29,19 @@ grep 'macOS-universal\.zip$' SHA256SUMS.txt | shasum -a 256 -c -
 - **性能与可靠性**：后台预检和预览、取消与过期结果保护、磁盘预算；macOS 普通和自动双面作业核对队列指纹与唯一提交身份。全分辨率 JPEG 和受支持的 8 位 SDR PNG 优化保留颜色及方向，透明 PNG 保留透明度；其他编码仍走原路径。
 - **隐私**：文档转换与排版在本地进行；双平台诊断支持脱敏预览和导出，预设备份另行确认。界面支持简体中文和 English。
 
+## 最新开发进度：v0.8.0（构建 18，未发布）
+
+- **Word（P2-3）：** Word 16.108.2 正常退出并重新启动后恢复本地 PDF 导出，未更新 Word 或扩大权限，诊断结束后默认打印队列配置与原设置一致。与 LibreOffice 的真实合成稿双引擎版面对照均为 2 页，字体、跨页表格、公式及审阅标记实测通过，渲染差异保留。内部根因尚未确定；若再次发生 -1708，可保存文档、⌘Q 完全退出 Word 后，在 TankPrint 中主动重试。不会自动退出 Word 或自动切换引擎。
+- **iPadOS（M4）：** AppIcon、中英离线隐私说明、出口字段及未签分发设备归档通过工程核验；横竖屏、紧凑分屏布局、大文件预览、首次选机、离线重连和故障提示已实现。5 项模拟器界面用例通过，实际窗口缩至 367pt；两 App 真正并排平铺尚未验收。
+- **验证：** 本地完整无纸回归 139 条 PASS，另 10 项模拟 Word 烟测通过；两端严格并发检查、iPad 双 SDK 构建及 macOS 通用包预检通过。真实 iPad/打印机矩阵、Apple 签名公证及 TestFlight 分发仍待完成。本轮未提交实体打印作业。
+
+[完整候选验收记录](docs/v0.8.0-candidate.md) · [Word 复验](docs/docx-v080.md) · [待办路线](TODO.md)
+
 ## 使用提示与已知限制
 
 - 可先点「查看 32 页样稿」，完成预览后用 ⌘S 导出 PDF；导出不会提交打印任务。打印前用 ⌘P 核对纸张、份数、页序和装订方向。未知作业结果或纸张数量不符时，先查看设备和任务状态，勿直接重发。
 - iPad 系统 AirPrint 面板仅用于一趟任务；PDF 已包含份数，系统面板需保留 1 份、全部页面并核对所选设备。
-- Word 16.108.2 的合成稿测试遇到 PDF 导出错误 -1708；当前实时双引擎版面对照未通过。可明确选择「使用 LibreOffice」，检查分页、字体、公式和修订；无需扩大 Word 的整盘权限。
-- 本版 macOS / iPadOS 构建、GitHub CI、无纸回归、通用安装包验证已通过；本地 iPad 模拟器 11 次压测最大峰值 RSS 225.8 MiB（门限 256 MiB）。不代表真机内存表现、实体打印效果或物理墨水颜色；本轮未提交实体打印作业。[详细复验记录](docs/v0.7.4-verification.md)
+- 公开 v0.7.4 安装包尚不含上述 Word 恢复流程。如果转换失败，可明确选择「使用 LibreOffice」，检查分页、字体、公式和修订；无需扩大 Word 的整盘权限。[v0.7.4 发布验收](docs/v0.7.4-verification.md)
 
 ## 开发与测试
 

@@ -150,13 +150,63 @@ struct StudioView: View {
   @ObservedObject var model: iPadModel
   @ObservedObject var document: DocumentSession
 
-  @State private var previewData: Data?
-  @State private var previewError: String?
+  @State private var showingCompactPreview = false
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @StateObject private var previewLoad = LargePreviewLoad()
+  @State private var previewAttempt = 0
+  @State private var previewPaused = false
+  @State private var zoomReset = 0
+  @State private var showJump = false
   @State private var showImposedThumbnails = false
   @State private var showClearConfirm = false
 
   var body: some View {
-    NavigationSplitView {
+    GeometryReader { geometry in
+      // An iPad can be landscape while its window is narrower than a phone.
+      // Fit the actual window, not its device orientation or screen size.
+      if geometry.size.width >= 760 && !dynamicTypeSize.isAccessibilitySize {
+        HStack(spacing: 0) {
+          NavigationStack { setupPane }
+            .frame(width: min(405, max(320, geometry.size.width * 0.38)))
+          Divider()
+          NavigationStack { previewPane }
+        }
+      } else {
+        VStack(spacing: 0) {
+          if showingCompactPreview {
+            NavigationStack { previewPane }
+          } else {
+            NavigationStack { setupPane }
+          }
+          // Compact navigation takes its own layout space at the bottom of the
+          // window, inside the TabView's safe content area. It cannot overlap
+          // the floating window's native leading controls or the preview.
+          Divider()
+          HStack {
+            compactButton(ui("设置与文档", "Setup & Documents"), preview: false)
+            compactButton(ui("预览", "Preview"), preview: true)
+          }
+          .padding(8)
+          .background(.bar)
+        }
+      }
+    }
+    .sheet(isPresented: $showJump) { PreviewJumpSheet(document: document) }
+  }
+
+  private func compactButton(_ title: String, preview: Bool) -> some View {
+    Button {
+      showingCompactPreview = preview
+    } label: {
+      Text(title).frame(maxWidth: .infinity).multilineTextAlignment(.center)
+    }
+    .buttonStyle(.bordered)
+    .tint(showingCompactPreview == preview ? Color.accentColor : Color.secondary)
+    .accessibilityAddTraits(showingCompactPreview == preview ? .isSelected : [])
+    .accessibilityIdentifier(preview ? "studio.compact.preview" : "studio.compact.setup")
+  }
+
+  private var setupPane: some View {
       List {
         printerSection
         queueSection
@@ -213,8 +263,11 @@ struct StudioView: View {
         }
         Button(ui("取消", "Cancel"), role: .cancel) {}
       }
-    } detail: {
+  }
+
+  private var previewPane: some View {
       previewDetail
+        .navigationTitle(ui("预览", "Preview"))
         .navigationBarTitleDisplayMode(.inline)
         .onDrop(of: DocumentImporter.dropTypes, isTargeted: $model.isDropTargeted) { providers in
           model.handleDrop(providers: providers)
@@ -228,68 +281,49 @@ struct StudioView: View {
               .allowsHitTesting(false)
           }
         }
-    }
-    .navigationSplitViewColumnWidth(min: 310, ideal: 360, max: 430)
   }
 
   private var printerSection: some View {
     Section(ui("AirPrint 打印机", "AirPrint Printer")) {
       if let printer = model.device.printer {
-        HStack {
-          Image(systemName: "printer.fill")
-            .foregroundStyle(model.device.deviceState == .ready ? Color.accentColor : .orange)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(printer.title).lineLimit(1)
-            Text(
-              model.device.deviceState.label
-                + (model.airPrint.savedPrinter?.supportsDuplex == true
-                  ? ui(" · 支持自动双面", " · Auto duplex")
-                  : ui(" · 仅手动双面", " · Manual duplex only"))
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          }
-        }
-      } else {
-        Text(ui("尚未锁定打印机", "No printer locked"))
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
+        Label(printer.title, systemImage: "printer.fill")
+          .foregroundStyle(model.device.deviceState == .ready ? Color.accentColor : .secondary)
       }
-
-      if model.pickingPrinter {
+      Text(model.printerStatus)
+        .font(.subheadline)
+        .accessibilityIdentifier("printer.status")
+      if model.device.printer != nil {
+        Text(model.airPrint.savedPrinter?.supportsDuplex == true
+          ? ui("支持自动双面", "Auto duplex supported") : ui("仅手动双面", "Manual duplex only"))
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if let guidance = model.printerGuidance {
+        Text(guidance).font(.footnote).foregroundStyle(.secondary)
+          .accessibilityIdentifier("printer.issue")
+      }
+      if model.pickingPrinter || model.device.refreshing {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text(ui("正在连接打印机…", "Connecting to printer…"))
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          Text(ui("正在连接打印机…", "Connecting to printer…")).font(.caption)
         }
       }
-
-      HStack {
+      Button {
+        model.pickPrinter()
+      } label: {
+        Label(model.device.printer == nil ? ui("选择打印机", "Select Printer") : ui("更换打印机", "Change Printer"), systemImage: "wifi")
+      }
+      .buttonStyle(.bordered)
+      .disabled(model.busy || model.pickingPrinter)
+      .accessibilityIdentifier("printer.pick")
+      if model.device.printer != nil {
         Button {
-          model.pickPrinter()
+          model.refreshPrinter()
         } label: {
-          Label(
-            model.device.printer == nil ? ui("选择打印机", "Select Printer") : ui("更换", "Change"),
-            systemImage: "wifi"
-          )
+          Label(ui("重试连接", "Reconnect"), systemImage: "arrow.clockwise")
         }
         .buttonStyle(.bordered)
-        .disabled(model.busy || model.pickingPrinter)
-
-        if model.device.printer != nil {
-          Button {
-            model.refreshPrinter()
-          } label: {
-            if model.device.refreshing {
-              ProgressView().controlSize(.small)
-            } else {
-              Image(systemName: "arrow.clockwise")
-            }
-          }
-          .buttonStyle(.bordered)
-          .disabled(model.device.refreshing || model.pickingPrinter || model.busy)
-        }
+        .disabled(model.device.refreshing || model.pickingPrinter || model.busy)
+        .accessibilityIdentifier("printer.retry")
       }
     }
   }
@@ -428,6 +462,7 @@ struct StudioView: View {
         Text(tr("Monochrome")).tag(1)
         Text(tr("Black and white (binary)")).tag(2)
       }
+      .accessibilityIdentifier("studio.color")
 
       if [1, 2].contains(document.o.color) {
         Picker(ui("渲染分辨率", "Raster DPI"), selection: $document.o.quality) {
@@ -523,9 +558,8 @@ struct StudioView: View {
           Spacer()
         }
       }
-      .disabled(
-        !document.canPrint || model.busy || model.device.printer == nil || model.hasActiveRecovery
-      )
+      .disabled(!model.canReviewPrint)
+      .accessibilityIdentifier("studio.print")
       .buttonStyle(.borderedProminent)
       .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
 
@@ -539,6 +573,7 @@ struct StudioView: View {
         }
       }
       .disabled(!document.canPrint || model.busy)
+      .accessibilityIdentifier("studio.export")
       .buttonStyle(.bordered)
       .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12))
 
@@ -595,23 +630,16 @@ struct StudioView: View {
         VStack(spacing: 0) {
           previewToolbar
           Divider()
-          ZStack {
-            if let previewData {
-              PDFPreviewView(
-                data: previewData,
-                showBoundary: document.boundary,
-                area: document.o.area,
-                sheetSize: document.o.size,
-                zoom: document.zoom
-              )
-            } else if let previewError {
-              ContentUnavailableView(
-                ui("无法生成预览", "Preview Unavailable"),
-                systemImage: "exclamationmark.triangle",
-                description: Text(previewError)
-              )
+          let request = document.previewRequests().first
+          VStack(spacing: 0) {
+            if let data = previewLoad.data(for: request?.key) {
+              previewReadyStatus(document: document, identifier: "preview.status")
+              PDFPreviewView(data: data, showBoundary: document.boundary, area: document.o.area,
+                sheetSize: document.o.size, zoom: document.zoom, identifier: "preview.canvas", reset: zoomReset)
             } else {
-              ProgressView(ui("渲染预览中…", "Rendering preview…"))
+              previewPlaceholder(request: request, error: previewLoad.error(for: request?.key),
+                paused: previewPaused, prefix: "preview", retry: { previewPaused = false; previewAttempt += 1 },
+                cancel: { previewPaused = true; previewLoad.clear() })
             }
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -633,78 +661,89 @@ struct StudioView: View {
             thumbnailStrip
           }
         }
-        .task(id: previewTaskKey) {
-          await renderCurrentPreview()
+        .task(id: PreviewRenderToken(key: document.previewRequests().first?.key, attempt: previewAttempt, paused: previewPaused)) {
+          guard !previewPaused else { return }
+          await previewLoad.load(document.previewRequests().first, current: { document.previewRequests().first?.key },
+            render: { try await document.previewCache.render($0) })
         }
+        .onDisappear { previewLoad.clear() }
       }
     }
   }
 
   private var previewToolbar: some View {
-    HStack(spacing: 12) {
-      Button {
-        document.turn(-1)
-      } label: {
-        Image(systemName: "chevron.left")
-      }
-      .disabled(document.index <= 0)
-
-      Text("\(min(document.index + 1, max(document.faces.count, 1))) / \(max(document.faces.count, 1))")
-        .font(.subheadline.monospacedDigit())
-        .frame(minWidth: 64)
-
-      if document.o.duplex != 0 {
-        Text(document.isBack ? ui("背面", "Back") : ui("正面", "Front"))
-          .font(.caption.weight(.medium))
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(Color.accentColor.opacity(0.14), in: Capsule())
-      }
-
-      Button {
-        document.turn(1)
-      } label: {
-        Image(systemName: "chevron.right")
-      }
-      .disabled(document.index + 1 >= document.faces.count)
-
-      Spacer()
-
-      Button {
-        document.magnify(-0.25)
-      } label: {
-        Image(systemName: "minus.magnifyingglass")
-      }
-      .disabled(document.zoom <= 0.5)
-
-      Button("\(Int(round(document.zoom * 100)))%") {
-        document.magnify(0)
-      }
-      .font(.caption.monospacedDigit())
-
-      Button {
-        document.magnify(0.25)
-      } label: {
-        Image(systemName: "plus.magnifyingglass")
-      }
-      .disabled(document.zoom >= 3.0)
-
-      Divider().frame(height: 18)
-
-      Toggle(isOn: $document.thumbnails) {
-        Image(systemName: "sidebar.squares.leading")
-      }
-      .toggleStyle(.button)
-
-      Button {
-        model.showLargePreview = true
-      } label: {
-        Image(systemName: "arrow.up.left.and.arrow.down.right")
+    ViewThatFits(in: .horizontal) {
+      HStack { pagingButtons; Spacer(minLength: 8); zoomButtons; previewActions }.fixedSize(horizontal: true, vertical: false)
+      VStack(spacing: 3) {
+        pagingButtons
+        HStack { zoomButtons; previewActions }.fixedSize(horizontal: true, vertical: false)
+      }.fixedSize(horizontal: true, vertical: false)
+      VStack(spacing: 2) {
+        pagingButtons
+        zoomButtons
+        previewActions
       }
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 8)
+    .buttonStyle(.borderless)
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 8)
+    .padding(.vertical, 4)
     .background(Color(uiColor: .systemBackground))
+  }
+
+  private var pagingButtons: some View {
+    HStack(spacing: 4) {
+      Button { document.turn(-1) } label: {
+        Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44)
+      }
+      .accessibilityLabel(ui("上一面", "Previous Side")).accessibilityIdentifier("preview.previous")
+      .disabled(document.index <= 0)
+      Button { showJump = true } label: {
+        Text("\(document.index + 1) / \(document.faces.count)")
+          .font(.subheadline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+      }
+      .accessibilityLabel(ui("跳至指定面", "Go to Side")).accessibilityIdentifier("preview.jump")
+      .disabled(document.faces.isEmpty)
+      if document.o.duplex != 0 && !document.faces.isEmpty {
+        Text(document.isBack ? ui("背面", "Back") : ui("正面", "Front"))
+          .font(.caption.weight(.medium)).padding(.horizontal, 5)
+      }
+      Button { document.turn(1) } label: {
+        Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44)
+      }
+      .accessibilityLabel(ui("下一面", "Next Side")).accessibilityIdentifier("preview.next")
+      .disabled(document.index + 1 >= document.faces.count)
+    }
+  }
+
+  private var zoomButtons: some View {
+    HStack(spacing: 3) {
+      Button { document.magnify(-0.25) } label: {
+        Image(systemName: "minus.magnifyingglass").frame(minWidth: 40, minHeight: 44)
+      }
+      .accessibilityLabel(ui("缩小", "Zoom Out")).disabled(document.zoom <= 0.5)
+      Button("\(Int(round(document.zoom * 100)))%") { document.magnify(0); zoomReset &+= 1 }
+        .font(.caption.monospacedDigit()).accessibilityLabel(ui("恢复适应窗口大小", "Fit to Window"))
+      Button { document.magnify(0.25) } label: {
+        Image(systemName: "plus.magnifyingglass").frame(minWidth: 40, minHeight: 44)
+      }
+      .accessibilityLabel(ui("放大", "Zoom In")).disabled(document.zoom >= 3.0)
+    }
+  }
+
+  private var previewActions: some View {
+    HStack(spacing: 4) {
+      Button { document.thumbnails.toggle() } label: {
+        Image(systemName: "sidebar.squares.leading").frame(minWidth: 44, minHeight: 44)
+      }
+      .accessibilityLabel(ui("缩略图", "Thumbnails"))
+      .accessibilityAddTraits(document.thumbnails ? .isSelected : [])
+      Button { model.showLargePreview = true } label: {
+        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(minWidth: 44, minHeight: 44)
+      }
+      .accessibilityLabel(ui("大图预览", "Enlarge Preview")).accessibilityIdentifier("preview.expand")
+      .disabled(document.faces.isEmpty)
+    }
   }
 
   private var thumbnailStrip: some View {
@@ -785,33 +824,85 @@ struct StudioView: View {
     .background(Color(uiColor: .secondarySystemBackground))
   }
 
-  private var previewTaskKey: PreviewRequest.Key? {
-    document.previewRequests().first?.key
-  }
+}
 
-  private func renderCurrentPreview() async {
-    let requests = document.previewRequests()
-    guard let current = requests.first else {
-      previewData = nil
-      previewError = nil
-      return
+private struct PreviewRenderToken: Hashable {
+  let key: PreviewRequest.Key?
+  let attempt: Int
+  let paused: Bool
+}
+
+@MainActor private func previewReadyStatus(document: DocumentSession, identifier: String) -> some View {
+  Text(ui("预览已就绪", "Preview ready"))
+    .font(.caption2).foregroundStyle(.secondary)
+    .accessibilityIdentifier(identifier)
+    .accessibilityValue("\(document.index + 1) / \(document.faces.count)")
+}
+
+@MainActor private func previewPlaceholder(request: PreviewRequest?, error: String?, paused: Bool,
+  prefix: String, retry: @escaping () -> Void, cancel: @escaping () -> Void) -> some View {
+  Group {
+    if request == nil {
+      ContentUnavailableView(ui("没有可预览的页面", "No Printable Pages"), systemImage: "doc", description: Text(ui("请检查页码范围、文档或排版设置。", "Check the page range, documents or layout settings.")))
+        .accessibilityIdentifier(prefix + ".empty")
+    } else if let error {
+      ContentUnavailableView {
+        Label(ui("无法生成预览", "Preview Unavailable"), systemImage: "exclamationmark.triangle")
+      } description: {
+        Text(error + "\n" + ui("请尝试重试，或检查文档与排版选项。", "Retry, or check the document and layout settings."))
+      } actions: {
+        Button(ui("重试", "Retry"), action: retry).buttonStyle(.bordered)
+          .accessibilityIdentifier(prefix + ".retry")
+      }
+      .accessibilityIdentifier(prefix + ".error")
+    } else if paused {
+      VStack {
+        Text(ui("已暂停预览", "Preview Paused"))
+        Button(ui("继续渲染", "Resume Preview"), action: retry).buttonStyle(.bordered)
+          .accessibilityIdentifier(prefix + ".retry")
+      }
+    } else {
+      VStack(spacing: 12) {
+        ProgressView(ui("渲染当前面…", "Rendering current side…"))
+          .accessibilityIdentifier(prefix + ".loading")
+        Button(ui("暂停预览", "Pause Preview"), action: cancel).buttonStyle(.bordered)
+          .accessibilityIdentifier(prefix + ".cancel")
+      }
     }
-    previewError = nil
-    do {
-      let data = try await document.previewCache.render(current)
-      if !Task.isCancelled {
-        previewData = data
+  }
+  .frame(maxWidth: .infinity, maxHeight: .infinity)
+}
+
+struct PreviewJumpSheet: View {
+  @ObservedObject var document: DocumentSession
+  @Environment(\.dismiss) private var dismiss
+  @State private var text = ""
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          TextField(ui("面数", "Side Number"), text: $text)
+            .keyboardType(.numberPad).accessibilityIdentifier("preview.jump.input")
+        } footer: {
+          Text(ui("输入 1–\(document.faces.count) 中的打印面编号（不是原稿页码）。", "Enter a print side number from 1–\(document.faces.count), not an original page number."))
+        }
       }
-      for neighbor in requests.dropFirst() {
-        if Task.isCancelled { return }
-        _ = try? await document.previewCache.render(neighbor)
+      .navigationTitle(ui("跳至指定面", "Go to Side"))
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button(ui("取消", "Cancel")) { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button(ui("前往", "Go")) {
+            if let index = LargePreviewLoad.destination(text, count: document.faces.count) {
+              document.index = index
+              dismiss()
+            }
+          }
+          .disabled(LargePreviewLoad.destination(text, count: document.faces.count) == nil)
+          .accessibilityIdentifier("preview.jump.confirm")
+        }
       }
-    } catch is CancellationError {
-    } catch {
-      if !Task.isCancelled {
-        previewData = nil
-        previewError = error.localizedDescription
-      }
+      .onAppear { text = String(document.index + 1) }
     }
   }
 }
@@ -821,51 +912,49 @@ struct LargePreviewSheet: View {
   @ObservedObject var document: DocumentSession
   @Environment(\.dismiss) private var dismiss
   @StateObject private var load = LargePreviewLoad()
+  @State private var attempt = 0
+  @State private var paused = false
+  @State private var showJump = false
 
   var body: some View {
     let request = document.previewRequests().first
     NavigationStack {
-      ZStack {
+      VStack(spacing: 0) {
         if let data = load.data(for: request?.key) {
-          PDFPreviewView(
-            data: data,
-            showBoundary: document.boundary,
-            area: document.o.area,
-            sheetSize: document.o.size,
-            zoom: 1.0
-          )
+          previewReadyStatus(document: document, identifier: "preview.large.status")
+          PDFPreviewView(data: data, showBoundary: document.boundary, area: document.o.area,
+            sheetSize: document.o.size, zoom: 1, identifier: "preview.large.canvas")
         } else {
-          ProgressView()
+          previewPlaceholder(request: request, error: load.error(for: request?.key), paused: paused,
+            prefix: "preview.large", retry: { paused = false; attempt += 1 },
+            cancel: { paused = true; load.clear() })
         }
       }
-      .navigationTitle(
-        "\(min(document.index + 1, max(document.faces.count, 1))) / \(max(document.faces.count, 1))"
-      )
+      .navigationTitle("\(document.index + 1) / \(document.faces.count)")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
-          Button(ui("关闭", "Done")) { dismiss() }
+          Button(ui("关闭", "Done")) { dismiss() }.accessibilityIdentifier("preview.large.done")
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Button {
-            document.turn(-1)
-          } label: {
-            Image(systemName: "chevron.left")
-          }
-          .disabled(document.index <= 0)
-
-          Button {
-            document.turn(1)
-          } label: {
-            Image(systemName: "chevron.right")
-          }
-          .disabled(document.index + 1 >= document.faces.count)
+          Button { document.turn(-1) } label: { Image(systemName: "chevron.left") }
+            .accessibilityLabel(ui("上一面", "Previous Side")).accessibilityIdentifier("preview.large.previous")
+            .disabled(document.index <= 0)
+          Button { showJump = true } label: { Image(systemName: "number") }
+            .accessibilityLabel(ui("跳至指定面", "Go to Side")).accessibilityIdentifier("preview.large.jump")
+            .disabled(document.faces.isEmpty)
+          Button { document.turn(1) } label: { Image(systemName: "chevron.right") }
+            .accessibilityLabel(ui("下一面", "Next Side")).accessibilityIdentifier("preview.large.next")
+            .disabled(document.index + 1 >= document.faces.count)
         }
       }
-      .task(id: request?.key) {
+      .sheet(isPresented: $showJump) { PreviewJumpSheet(document: document) }
+      .task(id: PreviewRenderToken(key: request?.key, attempt: attempt, paused: paused)) {
+        guard !paused else { return }
         await load.load(request, current: { document.previewRequests().first?.key },
           render: { try await document.previewCache.render($0) })
       }
+      .onDisappear { load.clear() }
     }
   }
 }

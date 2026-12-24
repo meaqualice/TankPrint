@@ -1,0 +1,9 @@
+"title" = "Privacy and local data";
+"documents.title" = "Documents and printing";
+"documents.body" = "TankPrint imports the files you choose and prepares previews and print layouts on your iPad. It doesn’t upload their contents to a TankPrint service. A file provider you choose may use its own cloud service. When you print, AirPrint sends the job to the printer you select.";
+"saved.title" = "What stays on your iPad";
+"saved.body" = "The app keeps preferences, presets and the selected printer’s name and address locally. An unfinished manual duplex job can keep page copies and progress so you can resume it. Before writing a large job, the app checks local free space; it does not send that capacity to the printer or developer.";
+"sharing.title" = "Diagnostics and exports";
+"sharing.body" = "There are no advertising or third-party analytics SDKs. The diagnostic copy contains app and printer status, print options and counts, not document contents, file paths, printer names or addresses. Nothing is sent to the developer automatically. You can preview it before choosing where to save or share it. A preset backup is different: it retains the names and settings you entered.";
+"controls.title" = "Your controls";
+"controls.body" = "Remove imported items from the document list without deleting the originals. You can delete presets, clear the app’s diagnostic log in Settings, or abandon a pending manual duplex job to discard its local recovery copy. Already exported files or jobs sent to a printer are separate. You can review local network access in iPad Settings → Privacy & Security → Local Network.";

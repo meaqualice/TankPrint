@@ -44,17 +44,32 @@ struct JSONDocument: FileDocument {
 // render may still return (or throw) later. Only the newest request can
 // publish, including repeated A -> B -> A flips and late cancel failures.
 @MainActor final class LargePreviewLoad: ObservableObject {
-  private struct Output {
-    let key: PreviewRequest.Key
-    let bytes: Data
+  private enum Output {
+    case ready(PreviewRequest.Key, Data)
+    case failed(PreviewRequest.Key, String)
   }
 
   @Published private var output: Output?
   private var revision = 0
 
   func data(for key: PreviewRequest.Key?) -> Data? {
-    guard let key, output?.key == key else { return nil }
-    return output?.bytes
+    guard let key, case let .ready(result, bytes) = output, result == key else { return nil }
+    return bytes
+  }
+
+  func error(for key: PreviewRequest.Key?) -> String? {
+    guard let key, case let .failed(result, message) = output, result == key else { return nil }
+    return message
+  }
+
+  static func destination(_ input: String, count: Int) -> Int? {
+    guard let face = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)), (1...max(1, count)).contains(face), count > 0 else { return nil }
+    return face - 1
+  }
+
+  func clear() {
+    revision &+= 1
+    output = nil
   }
 
   func load(
@@ -63,19 +78,24 @@ struct JSONDocument: FileDocument {
   ) async {
     let key = request?.key
     guard !Task.isCancelled, current() == key else { return }
-    revision &+= 1
+    clear()
     let ticket = revision
-    output = nil
     guard let request else { return }
     do {
       let bytes = try await render(request)
       guard !Task.isCancelled, revision == ticket, current() == key else { return }
-      output = Output(key: request.key, bytes: bytes)
+      // A single generated side should stay within the cache budget. An unusually
+      // expensive side must not be retained by both preview viewers on iPadOS.
+      guard bytes.count <= 32 * 1024 * 1024 else {
+        output = .failed(request.key, ui("该面的预览超出内存预算。请尝试更少的每面页数或导出 PDF 后在其他阅读器查看。", "This side exceeds the preview memory budget. Try fewer pages per side or export the PDF and view it in another reader."))
+        return
+      }
+      output = .ready(request.key, bytes)
     } catch is CancellationError {
       // The next request (or a closed preview) owns the display.
     } catch {
       guard !Task.isCancelled, revision == ticket, current() == key else { return }
-      output = nil
+      output = .failed(request.key, error.localizedDescription)
     }
   }
 }
@@ -122,6 +142,33 @@ struct JSONDocument: FileDocument {
   @Published var showReloadGuide = false
   @Published var showContinuationGuide = false
   @Published var pickingPrinter = false
+  @Published private(set) var pickerIssue: AirPrintPickerResult? = nil
+
+  var printerStatus: String {
+    device.printer == nil ? ui("未选择打印机", "No printer selected") : device.deviceState.label
+  }
+  var printerGuidance: String? {
+    switch pickerIssue {
+    case .some(.unreachable):
+      return ui("未能连接所选打印机。确认打印机已开机、与 iPad 位于同一局域网，再重试选择。", "Could not reach the selected printer. Turn it on, check the same local network, then select again.")
+    case .some(.unavailable):
+      return ui("系统选机面板暂不可用。关闭其他系统面板后重试选择。", "The system printer picker is unavailable. Close other system panels and select again.")
+    case .some(.timedOut):
+      return ui("选机等待超时。请重试，并等待系统选机列表显示。", "Printer selection timed out. Select again and wait for the system list.")
+    default:
+      if device.printer == nil {
+        return ui("首次打印前请选择打印机；不连接也可导入、拼版和导出 PDF。", "Select a printer before printing. Import, layout and PDF export also work without one.")
+      }
+      if device.deviceState == .unreachable || device.deviceState == .unknown {
+        return ui("确认打印机已开机且在同一局域网，在系统设置中检查 TankPrint 的本地网络权限，再点重试连接或更换打印机。", "Check power and the same local network. Check TankPrint’s Local Network permission in Settings, then reconnect or change printers.")
+      }
+      return nil
+    }
+  }
+  var canReviewPrint: Bool {
+    document.canPrint && !busy && !pickingPrinter && !device.refreshing && device.printer != nil
+      && device.deviceState == .ready && !hasActiveRecovery
+  }
 
   private var pendingReviewAction: PendingReviewAction?
 
@@ -141,6 +188,7 @@ struct JSONDocument: FileDocument {
     reviewActionTask = nil
     pickerTask?.cancel()
     pickerTask = nil
+    if pickingPrinter { airPrint.resumeStatusReads() }
     pickingPrinter = false
     fileWork?.cancel()
     fileWork = nil
@@ -169,7 +217,7 @@ struct JSONDocument: FileDocument {
     let activity = WindowActivity()
     let device = PrinterSession(
       service: service,
-      initialQueue: airPrint.savedPrinter?.urlString,
+      initialQueue: airPrint.savedPrinter?.urlString ?? "",
       defaults: context.settings.defaults
     )
     let document = DocumentSession(settings: context.settings, selectedQueue: { device.queue })
@@ -320,50 +368,67 @@ struct JSONDocument: FileDocument {
   func pickPrinter() {
     guard !busy && !pickingPrinter else { return }
     device.cancelRefresh()
+    airPrint.suspendStatusReads()
     pickingPrinter = true
-    device.deviceState = .checking
-    note = ui("正在连接打印机…", "Connecting to printer…")
+    pickerIssue = nil
+    note = ""
     let generation = windowGeneration
     pickerTask = Task {
-      defer { if generation == windowGeneration { pickingPrinter = false; pickerTask = nil } }
+      defer { if generation == windowGeneration {
+        airPrint.resumeStatusReads()
+        pickingPrinter = false; pickerTask = nil
+      } }
       let selection = await airPrint.driver.pickPrinter(current: airPrint.savedPrinter?.url)
       guard !Task.isCancelled, generation == windowGeneration else { return }
-      guard let picked = selection else {
-        device.deviceState = airPrint.savedPrinter == nil ? .unknown : .unreachable
-        note = ""
-        return
+      switch selection {
+      case .selected(let picked):
+        airPrint.savePrinter(picked)
+        device.select(picked.urlString)
+        device.printers = [picked.asPrinter(reportedOffline: false)]
+        let caps = AirPrintBackend.capabilities(supportsDuplex: picked.supportsDuplex)
+        device.installCapabilities(caps)
+        device.deviceState = .ready
+        if !caps.duplexChoices.contains(document.o.duplex) {
+          document.o.duplex = 1
+        }
+        note = ui("已锁定打印机：\(picked.name)", "Locked printer: \(picked.name)")
+      case .cancelled:
+        // Closing the system chooser is not a connection failure.
+        break
+      case .unreachable(let url):
+        if let saved = airPrint.savedPrinter, saved.url == url {
+          airPrint.markOffline(ifSelected: url)
+          device.deviceState = .unreachable
+          device.printers = [saved.asPrinter(reportedOffline: true)]
+        }
+        pickerIssue = selection
+      case .unavailable, .timedOut:
+        pickerIssue = selection
       }
-      airPrint.savePrinter(picked)
-      device.select(picked.urlString)
-      device.printers = [picked.asPrinter(reportedOffline: false)]
-      let caps = AirPrintBackend.capabilities(supportsDuplex: picked.supportsDuplex)
-      device.installCapabilities(caps)
-      device.deviceState = .ready
-      if !caps.duplexChoices.contains(document.o.duplex) {
-        document.o.duplex = 1
-      }
-      note = ui("已锁定打印机：\(picked.name)", "Locked printer: \(picked.name)")
     }
   }
 
   func refreshPrinter(automatic: Bool = false) {
-    guard airPrint.savedPrinter != nil else { return }
-    if automatic && Date().timeIntervalSince(lastSceneRefresh) < 5 {
-      return
-    }
+    guard airPrint.savedPrinter != nil, !pickingPrinter, !device.refreshing else { return }
+    if automatic && (busy || Date().timeIntervalSince(lastSceneRefresh) < 5) { return }
+    pickerIssue = nil
     lastSceneRefresh = Date()
     diagnosticLog.record(.refreshStarted)
     device.refresh(
       automatic: automatic,
       seconds: 28,
       canAdjust: { [weak self] in self?.jobs.back == nil },
+      didInspect: { [weak self] in
+        guard let self, let saved = self.airPrint.savedPrinter, saved.urlString == self.device.queue else { return }
+        self.device.printers = [saved.asPrinter(reportedOffline: self.device.deviceState == .unreachable)]
+        self.diagnosticLog.record(.refreshFinished)
+      },
       apply: { [weak self] profile in
         guard let self else { return }
         self.device.installCapabilities(profile)
         if !profile.duplexChoices.contains(self.document.o.duplex) {
           self.document.o.duplex = 1
         }
-        self.diagnosticLog.record(.refreshFinished)
       }
     )
   }
@@ -412,7 +477,8 @@ struct JSONDocument: FileDocument {
   }
 
   private func current(_ snapshot: ReviewSnapshot) -> Bool {
-    guard !hasActiveRecovery, !pickingPrinter, snapshot.inputs == reviewInputs,
+    guard !hasActiveRecovery, !pickingPrinter, !device.refreshing, device.deviceState == .ready,
+      snapshot.inputs == reviewInputs,
       snapshot.plan.revision == document.plan.revision else {
       activity.error = SubmissionBlock.changed.localizedDescription
       return false
@@ -421,7 +487,7 @@ struct JSONDocument: FileDocument {
   }
 
   func openPrintReview() {
-    guard document.canPrint, !busy, jobs.back == nil, !jobs.damagedRecovery else { return }
+    guard canReviewPrint else { return }
     activity.error = ""
     errorMessage = nil
     reviewSnapshot = ReviewSnapshot(

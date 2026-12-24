@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build iPadOS simulator and unsigned device app
         run: ./Tests/ipad-build.sh
+      - name: Verify the unsigned iPad Release archive and negative controls (no upload)
+        run: ./Tools/ipad-archive.sh
   regression:
     runs-on: macos-26-intel
     # A complete Intel run already takes roughly 19.5 minutes on a cold runner.

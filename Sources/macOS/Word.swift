@@ -138,21 +138,30 @@ final class WordConverter: Sendable {
       executable: URL(fileURLWithPath: "/usr/bin/osascript"), arguments: [script.path] + args,
       operation: operation, seconds: cleanup ? 3 : (args.count == 1 ? 10 : 95),
       timeoutMessage: timeout, captureOutput: true)
-    if result.status != 0 {
-      if result.output.contains("-1743") {
-        throw Problem(
-          tr(
-            "Allow TankPrint to control Microsoft Word in System Settings → Privacy & Security → Automation."
-          ))
-      }
-      if result.output.contains("-1712") { throw Problem(timeout) }
-      throw Problem(
-        tr(
-          "Word could not convert the file. Check that Microsoft Word is installed and activated.\n"
-        )
-          + result.output)
-    }
+    if result.status != 0 { throw Self.automationError(result.output) }
     return result.output
+  }
+  // Only the dedicated marker from the PDF save call identifies this failure. A bare
+  // -1708 can also come from Word opening, resolving or closing a document.
+  static func automationError(_ output: String) -> WordAutomationFailure {
+    if output.contains("TANKPRINT_WORD_PDF_EXPORT_UNHANDLED"), output.contains("(-1708)") {
+      return WordAutomationFailure(
+        tr(
+          "Word opened its temporary copy but rejected PDF export (-1708). Save your open Word documents and quit Word completely (⌘Q), then retry this Word import. TankPrint can open Word again as needed. No extra folder access is required. If it still fails, check for official Word updates, or choose LibreOffice for this file."
+        ), restartRecommended: true)
+    }
+    if output.contains("-1743") {
+      return WordAutomationFailure(
+        tr(
+          "Allow TankPrint to control Microsoft Word in System Settings → Privacy & Security → Automation."
+        ))
+    }
+    if output.contains("-1712") {
+      return WordAutomationFailure(tr("Word timed out. Check for an open dialog in Word."))
+    }
+    return WordAutomationFailure(
+      tr("Word could not convert the file. Check that Microsoft Word is installed and activated.\n")
+        + output)
   }
   private func withEngine<T>(_ operation: Operation?, _ body: () throws -> T) throws -> T {
     try checkConversion(operation)
@@ -237,7 +246,10 @@ final class WordConverter: Sendable {
       }
       try checkConversion(operation)
       stage(tr("Checking converted pages"))
-      guard let document = PDFDocument(data: pdf), document.pageCount > 0, document.allowsPrinting
+      // A standard Save Apple event can report success while writing zero bytes, or save
+      // an OOXML ZIP with a .pdf suffix. Neither the extension nor exit status is proof.
+      guard pdf.starts(with: "%PDF-".utf8), let document = PDFDocument(data: pdf),
+        document.pageCount > 0, !document.isLocked, document.allowsPrinting
       else {
         if engine == .word {
           throw WordExportFailure(reason: tr("Word did not produce a valid PDF."))
@@ -319,7 +331,9 @@ final class WordConverter: Sendable {
       // user's app. The per-job directory is still unlinked and this result is never cached.
       _ = try? invoke(["--close-owned-copy", input.path], nil)
       if error is CancellationError || operation?.isCancelled == true { throw CancellationError() }
-      throw WordExportFailure(reason: error.localizedDescription)
+      throw WordExportFailure(
+        reason: error.localizedDescription,
+        restartRecommended: (error as? WordAutomationFailure)?.restartRecommended == true)
     }
     try checkConversion(operation)
     if status == "busy" { throw occupied(url) }
@@ -336,8 +350,23 @@ enum DocumentEngine: String, CaseIterable, Sendable {
   case libre = "LibreOffice"
 }
 
+struct WordAutomationFailure: LocalizedError {
+  let message: String
+  let restartRecommended: Bool
+  init(_ message: String, restartRecommended: Bool = false) {
+    self.message = message
+    self.restartRecommended = restartRecommended
+  }
+  var errorDescription: String? { message }
+}
+
 struct WordExportFailure: LocalizedError {
   let reason: String
+  let restartRecommended: Bool
+  init(reason: String, restartRecommended: Bool = false) {
+    self.reason = reason
+    self.restartRecommended = restartRecommended
+  }
   var errorDescription: String? { reason }
 }
 

@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 // This executable has no UIKit or CUPS driver. Inspect the final PDF at
 // both hand-offs, not just the planning metadata.
 private final class DirectProbe: @unchecked Sendable {
-  enum Stage { case page, beforeHandoff, afterHandoff }
+  enum Stage { case page, beforeHandoff, afterHandoff, contact }
   private let lock = NSLock()
   private var expected: Stage?, active: Stage?
   private let resume = DispatchSemaphore(value: 0)
@@ -53,10 +53,21 @@ private final class FakeAirPrint: AirPrintDriver, @unchecked Sendable {
   @MainActor var panels = [[Int?]]()
   func failNext(_ value: Failure) { lock.withLock { failure = value } }
 
-  @MainActor func pickPrinter(current: URL?) async -> SavedAirPrintPrinter? { printer }
+  @MainActor var nextPickerResult: AirPrintPickerResult?
+  @MainActor var pickerInputs: [URL?] = []
+  private var reachable = true
+  private var contacts: [URL] = []
+  var contacted: [URL] { lock.withLock { contacts } }
+  func setReachable(_ value: Bool) { lock.withLock { reachable = value } }
+  @MainActor func pickPrinter(current: URL?) async -> AirPrintPickerResult {
+    pickerInputs.append(current)
+    defer { nextPickerResult = nil }
+    return nextPickerResult ?? .selected(printer)
+  }
   func contact(url: URL, timeout: Double) -> AirPrintContactResult {
-    AirPrintContactResult(reachable: true, name: printer.name,
-      makeAndModel: printer.makeAndModel, supportsDuplex: true)
+    let connected = lock.withLock { contacts.append(url); return reachable }
+    probe.pause(.contact)
+    return AirPrintContactResult(reachable: connected, name: nil, makeAndModel: nil, supportsDuplex: true)
   }
 
   func read(_ packet: AirPrintPacket, _ request: Submission) throws -> [Int?] {
@@ -463,6 +474,72 @@ private final class CopyCancelProbe: @unchecked Sendable {
     }
   }
 
+  @MainActor private static func checkPickerLifecycle() async throws {
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = try PrintFiles(), driver = FakeAirPrint()
+    let store = RecoveryStore(folder: root.folder.appendingPathComponent("picker-lifecycle"))
+    let model = iPadModel(recovery: store, driver: driver, context: WorkspaceContext(defaults: defaults))
+    model.document.docs = [try original(1, 4)]
+    var other = driver.printer
+    other = SavedAirPrintPrinter(urlString: "ipps://different.invalid/print", name: "Different fixture",
+      makeAndModel: "Fixture", supportsDuplex: false)
+    @MainActor func pick(_ result: AirPrintPickerResult) async throws {
+      driver.nextPickerResult = result
+      model.pickPrinter()
+      try await idle(model)
+    }
+    precondition(model.device.printer == nil && !model.canReviewPrint && model.document.canPrint)
+    for result in [AirPrintPickerResult.cancelled, .unavailable, .timedOut, .unreachable(other.url!)] {
+      try await pick(result)
+      precondition(model.airPrint.savedPrinter == nil && model.device.printer == nil && !model.canReviewPrint)
+      precondition(model.printerGuidance != nil && driver.contacted.isEmpty)
+      model.openPrintReview()
+      precondition(model.reviewSnapshot == nil && !model.showPrintReview)
+    }
+    try await pick(.selected(driver.printer))
+    precondition(model.airPrint.savedPrinter == driver.printer && model.device.deviceState == .ready && model.canReviewPrint)
+    try await pick(.cancelled)
+    precondition(model.airPrint.savedPrinter == driver.printer && model.device.deviceState == .ready)
+    try await pick(.unreachable(other.url!))
+    precondition(model.airPrint.savedPrinter == driver.printer && model.device.deviceState == .ready && model.printerGuidance != nil)
+    model.openPrintReview()
+    guard let stale = model.reviewSnapshot else { throw Problem("Missing ready review") }
+    driver.setReachable(false)
+    model.refreshPrinter()
+    try await idle(model)
+    precondition(model.airPrint.savedPrinter == driver.printer && model.airPrint.isOffline && !model.canReviewPrint)
+    precondition(model.device.printer?.reportedOffline == true && model.device.deviceState == .unreachable && model.printerGuidance != nil)
+    await model.confirmAndPrint(stale)
+    await model.printViaSystemSheet(stale)
+    precondition(driver.invocations == 0 && driver.panels.isEmpty && model.document.canPrint)
+    // Same printer is retained and can reconnect; changing the picker selection
+    // while a stale read is finishing cannot mark the replacement offline.
+    driver.setReachable(true)
+    model.refreshPrinter()
+    try await idle(model)
+    precondition(model.canReviewPrint && model.device.printer?.reportedOffline == false && driver.contacted.count == 2)
+    try await pick(.unreachable(driver.printer.url!))
+    precondition(model.airPrint.isOffline && model.device.deviceState == .unreachable && !model.canReviewPrint)
+    driver.setReachable(false)
+    driver.probe.arm(.contact)
+    // Wait for the actual stale backend inspect to finish, not an arbitrary
+    // sleep that could pass before the late contact result reaches the backend.
+    let probeTransport = model.airPrint.makeQueueService().transport
+    guard let originalDevice = model.device.printer else { throw Problem("Missing saved device") }
+    let pending = Task.detached { probeTransport.inspect(originalDevice).0 == .unknown }
+    try await driver.probe.wait(.contact)
+    try await pick(.selected(other))
+    try await pick(.selected(driver.printer))
+    driver.probe.release()
+    let staleRejected = await pending.value
+    precondition(staleRejected && model.airPrint.savedPrinter == driver.printer && !model.airPrint.isOffline && model.canReviewPrint)
+    precondition(driver.invocations == 0 && driver.panels.isEmpty && model.document.docs.count == 1)
+    model.windowDidClose()
+    print("PASS M4 selection/offline/reconnect: no default target, cancel/error preserve selection, explicit status probe, stale A-B-A rejected, zero print calls")
+  }
+
   @MainActor private static func checkLargePreviewPublication() async throws {
     let source = try original(1, 2)
     let a = PreviewRequest(source, [0], Options())
@@ -508,7 +585,15 @@ private final class CopyCancelProbe: @unchecked Sendable {
     // Clear data for an actual current failure; a closed/missing page also clears
     // the display, and late completion cannot reintroduce the deleted page.
     await display.load(a, current: { current }, render: { _ in throw Problem("current") })
-    precondition(display.data(for: a.key) == nil)
+    precondition(display.data(for: a.key) == nil && display.error(for: a.key) == "current")
+    await display.load(a, current: { current }, render: { _ in Data(count: 32 * 1024 * 1024 + 1) })
+    precondition(display.data(for: a.key) == nil && display.error(for: a.key) != nil)
+    precondition(LargePreviewLoad.destination(" 4096 ", count: 4096) == 4095
+      && LargePreviewLoad.destination("1", count: 4096) == 0
+      && LargePreviewLoad.destination("0", count: 4096) == nil
+      && LargePreviewLoad.destination("4097", count: 4096) == nil
+      && LargePreviewLoad.destination("1", count: 0) == nil
+      && LargePreviewLoad.destination("9999999999999999999999", count: 4096) == nil)
     let closingGate = PreviewGate(), closing = load(a, closingGate)
     try await entered(closingGate)
     current = nil
@@ -528,6 +613,7 @@ private final class CopyCancelProbe: @unchecked Sendable {
       switch CommandLine.arguments[1] {
       case "--fixtures": try AirPrintResources.fixtures(at: directory)
       case "--large": try AirPrintResources.stress("large", at: directory)
+      case "--preview-large": try await AirPrintResources.previewLarge(at: directory)
       case "--photo": try AirPrintResources.stress("photo", at: directory)
       case "--png-fixtures": try PNGResources.fixtures(at: directory)
       case "--png-profile": try PNGResources.imageChecks(at: directory)
@@ -539,6 +625,7 @@ private final class CopyCancelProbe: @unchecked Sendable {
       return
     }
     try await checkLargePreviewPublication()
+    try await checkPickerLifecycle()
     let root = try PrintFiles()
     defer { withExtendedLifetime(root) {} }
     try await checkDirectHandoff(root)

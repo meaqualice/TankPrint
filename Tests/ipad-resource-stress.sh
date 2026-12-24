@@ -40,6 +40,6 @@ xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b
 # Each sample runs in a fresh process with an independent peak RSS threshold.
 cp Tests/Fixtures/TankPrint-24MP.heic "$scratch/24MP.heic"
-for scenario in --fixtures --large --large --photo --photo --photo --png-fixtures --png-profile --png --png-alpha --heic --png --png-alpha --heic; do
+for scenario in --fixtures --large --large --preview-large --photo --photo --photo --png-fixtures --png-profile --png --png-alpha --heic --png --png-alpha --heic; do
   SIMCTL_CHILD_CUPS_SERVER=127.0.0.1:1 xcrun simctl spawn "$device" "$bin" "$scenario" "$scratch"
 done

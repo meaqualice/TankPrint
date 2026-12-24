@@ -5,6 +5,101 @@
 	};
 	objectVersion = 56;
 	objects = {
+		A08010000000000000000001 = {
+			isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>";
+		};
+		A08010000000000000000002 = {
+			isa = PBXBuildFile; fileRef = A08010000000000000000001;
+		};
+		A08010000000000000000003 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PadPrivacyNoticeView.swift"; sourceTree = "<group>";
+		};
+		A08010000000000000000004 = {
+			isa = PBXBuildFile; fileRef = A08010000000000000000003;
+		};
+		A08010000000000000000005 = {
+			isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/PrivacyNotice.strings"; sourceTree = "<group>";
+		};
+		A08010000000000000000006 = {
+			isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/PrivacyNotice.strings"; sourceTree = "<group>";
+		};
+		A08010000000000000000007 = {
+			isa = PBXVariantGroup;
+			children = (
+				A08010000000000000000005,
+				A08010000000000000000006,
+			);
+			name = PrivacyNotice.strings;
+			sourceTree = "<group>";
+		};
+		A08010000000000000000008 = {
+			isa = PBXBuildFile; fileRef = A08010000000000000000007;
+		};
+		D080CAFE0000000000000001 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoPaperUIFixture.swift"; sourceTree = "<group>";
+		};
+		D080CAFE0000000000000011 = {
+			isa = PBXBuildFile; fileRef = D080CAFE0000000000000001;
+		};
+		D080CAFE0000000000000002 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VisualPDFFixture.swift"; sourceTree = "<group>";
+		};
+		D080CAFE0000000000000012 = {
+			isa = PBXBuildFile; fileRef = D080CAFE0000000000000002;
+		};
+		D080CAFE0000000000000003 = {
+			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "M4InterfaceTests.swift"; sourceTree = "<group>";
+		};
+		D080CAFE0000000000000013 = {
+			isa = PBXBuildFile; fileRef = D080CAFE0000000000000003;
+		};
+		D080CAFE0000000000000004 = {
+			isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TankPrintiPadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		D080CAFE0000000000000005 = {
+			isa = PBXGroup; children = (D080CAFE0000000000000001, D080CAFE0000000000000002, D080CAFE0000000000000003,); name = "iPad UI tests"; path = Tests/UI; sourceTree = "<group>";
+		};
+		D080CAFE0000000000000006 = {
+			isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D080CAFE0000000000000012, D080CAFE0000000000000013,); runOnlyForDeploymentPostprocessing = 0;
+		};
+		D080CAFE0000000000000007 = {
+			isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;
+		};
+		D080CAFE0000000000000008 = {
+			isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;
+		};
+		D080CAFE0000000000000009 = {
+			isa = PBXContainerItemProxy; containerPortal = 98F54143AB4E86B28C3AFEE0; proxyType = 1; remoteGlobalIDString = 5A46629D58FDC303B1E95708; remoteInfo = TankPrintiPad;
+		};
+		D080CAFE000000000000000A = {
+			isa = PBXTargetDependency; target = 5A46629D58FDC303B1E95708; targetProxy = D080CAFE0000000000000009;
+		};
+		D080CAFE0000000000000020 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D080CAFE0000000000000021; buildPhases = (D080CAFE0000000000000006, D080CAFE0000000000000007, D080CAFE0000000000000008,);
+			buildRules = (); dependencies = (D080CAFE000000000000000A,); name = TankPrintiPadUITests;
+			productName = TankPrintiPadUITests; productReference = D080CAFE0000000000000004;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		D080CAFE0000000000000021 = {
+			isa = XCConfigurationList; buildConfigurations = (D080CAFE0000000000000022, D080CAFE0000000000000023,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+		D080CAFE0000000000000022 = {
+			isa = XCBuildConfiguration; buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "local.tankprint.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = 2; IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				CODE_SIGN_STYLE = Automatic; TEST_TARGET_NAME = TankPrintiPad;
+			}; name = Debug;
+		};
+		D080CAFE0000000000000023 = {
+			isa = XCBuildConfiguration; buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "local.tankprint.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = 2; IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				CODE_SIGN_STYLE = Automatic; TEST_TARGET_NAME = TankPrintiPad;
+			}; name = Release;
+		};
 		AA0730000000000000000001 = {
 			isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AirPrintPlan.swift"; sourceTree = "<group>";
 		};
@@ -261,6 +356,10 @@
 				88B6E086DB6093EBC08D9ADB,
 				32FB9D8924BBF8EE5DD41AFB,
 				A30AEFE86C4DEF3240E0D781,
+				A08010000000000000000001,
+				A08010000000000000000003,
+				A08010000000000000000007,
+				81C7B96EA3173C0C3B4C8FDC,
 			);
 			path = iPadOS;
 			sourceTree = "<group>";
@@ -278,7 +377,6 @@
 			isa = PBXGroup;
 			children = (
 				B4F9001FEF5406956D64F3DB,
-				81C7B96EA3173C0C3B4C8FDC,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -286,6 +384,7 @@
 		5151B46607EBC8890D8DFCC2 = {
 			isa = PBXGroup;
 			children = (
+				D080CAFE0000000000000004,
 				797FF69B30AF82839AD84BF9,
 			);
 			name = Products;
@@ -294,6 +393,7 @@
 		ADCF10F76EBF2A74473E9DC4 = {
 			isa = PBXGroup;
 			children = (
+				D080CAFE0000000000000005,
 				A9012353AFD6A66EB75D4BE2,
 				A024F06580C79B7582C3806A,
 				5151B46607EBC8890D8DFCC2,
@@ -304,6 +404,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D080CAFE0000000000000011,
 				56931E7DB884943CE82A36CB,
 				71BA3EDE15A82E360A46046E,
 				5E7B694B3B20D6A31BD44540,
@@ -332,6 +433,7 @@
 				816C92B775ED645CCF482A43,
 				AA0730000000000000000002,
 				72A55E04C6728ACD537220AE,
+				A08010000000000000000004,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -349,6 +451,8 @@
 				3B42034B75E3F15B5B9F481C,
 				86AE20D50FADC0A03766E946,
 				86391522255A2781E45DCB09,
+				A08010000000000000000002,
+				A08010000000000000000008,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -376,6 +480,7 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					D080CAFE0000000000000020 = { CreatedOnToolsVersion = 26.0; TestTargetID = 5A46629D58FDC303B1E95708; };
 					5A46629D58FDC303B1E95708 = {
 						CreatedOnToolsVersion = 16.0;
 					};
@@ -395,6 +500,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				D080CAFE0000000000000020,
 				5A46629D58FDC303B1E95708,
 			);
 		};
@@ -441,8 +547,9 @@
 		1E0DDAF384B911BF23BC77ED = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -452,7 +559,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.4;
+				MARKETING_VERSION = 0.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -466,8 +573,9 @@
 		A1EFC270D4D6011185E1BD4D = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = L7BML48CL8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -477,7 +585,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.7.4;
+				MARKETING_VERSION = 0.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.tankprint.ipad;
 				PRODUCT_NAME = TankPrint;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

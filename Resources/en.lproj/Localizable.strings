@@ -186,6 +186,10 @@
 "Status unknown" = "Status unknown";
 "Word conversion script not found." = "Word conversion script not found.";
 "Allow TankPrint to control Microsoft Word in System Settings → Privacy & Security → Automation." = "Allow TankPrint to control Microsoft Word in System Settings → Privacy & Security → Automation.";
+"Word opened its temporary copy but rejected PDF export (-1708). Save your open Word documents and quit Word completely (⌘Q), then retry this Word import. TankPrint can open Word again as needed. No extra folder access is required. If it still fails, check for official Word updates, or choose LibreOffice for this file." = "Word opened its temporary copy but rejected PDF export (-1708). Save your open Word documents and quit Word completely (⌘Q), then retry this Word import. TankPrint can open Word again as needed. No extra folder access is required. If it still fails, check for official Word updates, or choose LibreOffice for this file.";
+"\n\nSwitching to LibreOffice affects only this file. Check the preview before printing." = "\n\nSwitching to LibreOffice affects only this file. Check the preview before printing.";
+"Retry Word" = "Retry Word";
+"Restart Word, then retry “%@”" = "Restart Word, then retry “%@”";
 "Word timed out. Check for an open dialog in Word." = "Word timed out. Check for an open dialog in Word.";
 "Word could not convert the file. Check that Microsoft Word is installed and activated.\n" = "Word could not convert the file. Check that Microsoft Word is installed and activated.\n";
 "Could not check whether the document is in use. Try again." = "Could not check whether the document is in use. Try again.";

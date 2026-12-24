@@ -1,6 +1,6 @@
 # TankPrint 持续优化清单
 
-**最新稳定版 [TankPrint v0.7.2](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.2) · 构建号 15 · 2026-12-22**　[中英文发布说明](docs/releases/v0.7.2.md) · [iPadOS 规划与实机记录](docs/ipados-v1-plan.md) · [双面打印设计规范](docs/duplex-v0.7.0.md)
+**本版本 [TankPrint v0.7.4](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.4) · 构建号 17**　[中英文发布说明](docs/releases/v0.7.4.md) · [公开稳定版本以 GitHub Releases 为准](https://github.com/meaqualice/TankPrint/releases/latest) · [iPadOS 规划与实机记录](docs/ipados-v1-plan.md) · [双面打印设计规范](docs/duplex-v0.7.0.md)
 
 双面打印专项 P0～P7 已全部交付。[v0.7.0](https://github.com/meaqualice/TankPrint/releases/tag/v0.7.0) 完成当时发布范围内的 17 项验收，支持整趟重试。v0.7.1 正式交付 [P5 与 T12](#p5-断点续打与损坏纸重建)，支持两趟断点续打、损坏纸双面重建和重启恢复。既有维护清单的 P2 仅余 DOCX 实时双引擎验收，另有 2 项依赖外部条件。以下按版本记录后续工作。
 
@@ -22,7 +22,7 @@
 - [x] 08 增加模拟 AirPrint 驱动及故障注入，覆盖上述错误路径和重启。
 - [x] 09 在 GitHub Actions 加入 iPadOS 编译检查。
 
-**本地验证（2026-12-23）**　九项实现已完成，尚未发布。未向实体打印机提交作业。模拟驱动只接收合成 PDF，测试结果不代表设备实际出纸。
+**历史本地验证（2026-12-23）**　当时九项实现已完成，0.7.3 未单独发布；同一基线已随 0.7.4 重新纳入无纸回归。未向实体打印机提交作业。模拟驱动只接收合成 PDF，测试结果不代表设备实际出纸。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -35,7 +35,7 @@
 
 ### v0.7.4 性能、并发与隐私
 
-**本地候选 0.7.4（构建 17），未发布。** 六项代码均已实现；其中五项已通过软件验收，仅 DOCX 保留实时对照待验。[复验入口与证据](docs/v0.7.4-verification.md)
+**0.7.4（构建 17）发布范围。** 六项代码均已实现；其中五项已通过软件验收，仅 DOCX 保留实时对照待验。[复验入口与证据](docs/v0.7.4-verification.md)
 
 - [x] **并发边界与 iPad 后台预检（P2-2）**。UIKit 只在主执行器交接；PDFKit 访问串行化，耗时校验在后台执行。覆盖快速翻页、两窗导出、撤销/过期预检和关窗清理。
 - [x] **多份、倒序 PDF 资源预算与取消清理**。按实际输入和份数检查空间；取消/低盘不留残件，不误报已发送。iPad 模拟器以 256 MiB 进程 RSS 门限压测逾 96 MiB/4,096 页 PDF 和 2,400 万像素图片。真实低内存 iPad 的系统回收行为仍属外部真机验收。

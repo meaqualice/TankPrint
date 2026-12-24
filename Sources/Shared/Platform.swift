@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import zlib
 import PDFKit
 
 #if canImport(AppKit)
@@ -11,6 +12,23 @@ import PDFKit
 #endif
 
 enum Platform {
+  // PDFPage's document reference does not keep its owner alive. Keep the
+  // complete PDFDocument through both drawing and platform image encoding.
+  // Callers can do this work off the UI actor without sending PDFKit objects.
+  static func pdfThumbnailData(_ data: Data, page index: Int = 0,
+    size: CGSize, box: PDFDisplayBox = .mediaBox) -> Data? {
+    guard let document = PDFDocument(data: data), let page = document.page(at: index) else { return nil }
+    defer { withExtendedLifetime(document) {} }
+    let image = page.thumbnail(of: size, for: box)
+    #if canImport(AppKit)
+      return image.tiffRepresentation
+    #elseif canImport(UIKit)
+      return image.pngData()
+    #else
+      return nil
+    #endif
+  }
+
   static func imagePDFPage(from data: Data) -> PDFPage? {
     #if canImport(AppKit)
       guard let image = NSImage(data: data) else { return nil }
@@ -344,6 +362,15 @@ extension Platform {
         let orientation = metadata[kCGImagePropertyOrientation] as? Int ?? 1
         guard (1...8).contains(orientation) else { return false }
         let w = CGFloat(width), h = CGFloat(height)
+        if let alpha = try PNGAlphaStreams(url: url, width: width, height: height,
+            color: color, orientation: orientation)
+        {
+          let (peak, overflow) = pixels.multipliedReportingOverflow(by: 10)
+          guard !overflow else { throw Problem(tr("Image is too large.")) }
+          try requireCapacity(folder, peak)
+          try alpha.write(to: converted, checkCancellation: checkCancellation, requireCapacity: requireCapacity)
+          return true
+        }
         let swapsAxes = (5...8).contains(orientation)
         var box = CGRect(x: 0, y: 0, width: swapsAxes ? h : w, height: swapsAxes ? w : h)
         guard let sink = CGDataConsumer(url: converted as CFURL),
@@ -362,26 +389,7 @@ extension Platform {
         case 8: output.concatenate(.init(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0))
         default: break
         }
-        // A large alpha plane can make Quartz retain separate RGB and mask
-        // buffers while encoding. Bound the PDF resources to original-pixel
-        // strips, with no resampling, and check cancellation between strips.
-        let alpha = image.alphaInfo == .premultipliedLast || image.alphaInfo == .premultipliedFirst
-          || image.alphaInfo == .last || image.alphaInfo == .first
-        if alpha && pixels > 8_000_000 {
-          let rows = max(1, min(512, 3_000_000 / width))
-          for start in stride(from: 0, to: height, by: rows) {
-            try checkCancellation()
-            try autoreleasepool {
-              let count = min(rows, height - start)
-              guard let strip = image.cropping(to: CGRect(x: 0, y: start, width: width, height: count))
-              else { throw Problem(tr("Could not create the print PDF.")) }
-              output.draw(strip, in: CGRect(x: 0, y: height - start - count, width: width, height: count))
-            }
-            try requireCapacity(folder, (height - min(height, start + rows)) * width * 6)
-          }
-        } else {
-          output.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        }
+        output.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         output.endPDFPage()
         try checkCancellation()
         try requireCapacity(folder, 0)
@@ -398,5 +406,232 @@ extension Platform {
       try? FileManager.default.removeItem(at: converted)
       throw error
     }
+  }
+}
+
+// PNG RGBA/gray-alpha rows retain their *unassociated* original 8-bit samples.
+// A single PDF image and its single SMask avoid seams at arbitrary print
+// scales. Only the ordinary noninterlaced formats enter this direct writer;
+// exotic PNGs retain the framework path above.
+private struct PNGAlphaStreams {
+  let input: Data, ranges: [Range<Int>], width: Int, height: Int, components: Int, orientation: Int
+  let icc: Data?
+  init?(url: URL, width: Int, height: Int, color: CGColorSpace, orientation: Int) throws {
+    let data = try Data(contentsOf: url, options: .alwaysMapped)
+    guard data.count > 33, data.prefix(8) == Data([137,80,78,71,13,10,26,10]),
+      data[24] == 8, data[25] == 4 || data[25] == 6,
+      data[26] == 0, data[27] == 0, data[28] == 0 else { return nil }
+    let count = data[25] == 6 ? 3 : 1
+    guard color.numberOfComponents == count else { return nil }
+    var offset = 8, chunks = [Range<Int>](), ended = false
+    while offset <= data.count - 12 {
+      let size = (0..<4).reduce(0) { $0 * 256 + Int(data[offset+$1]) }
+      guard size <= data.count - offset - 12, size <= Int(Int32.max) - 4 else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      let kind = data[(offset+4)..<(offset+8)]
+      let start = offset+8, end = start+size
+      if kind == Data("IDAT".utf8) {
+        let expected = (0..<4).reduce(UInt32(0)) { ($0 << 8) | UInt32(data[end+$1]) }
+        let actual = data.withUnsafeBytes { raw in
+          crc32(0, raw.bindMemory(to: UInt8.self).baseAddress!.advanced(by: offset+4), UInt32(size+4))
+        }
+        guard UInt32(truncatingIfNeeded: actual) == expected else { throw CocoaError(.fileReadCorruptFile) }
+        chunks.append(start..<end)
+      } else if kind == Data("IEND".utf8) { ended = true; break }
+      offset = end+4
+    }
+    guard ended, !chunks.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+    input = data; ranges = chunks; self.width = width; self.height = height
+    components = count; self.orientation = orientation
+    icc = color.copyICCData().map { $0 as Data }
+  }
+
+  private final class Deflater {
+    private var stream = z_stream()
+    private let file: FileHandle
+    private var output = [UInt8](repeating: 0, count: 64*1024)
+    private(set) var bytes = 0
+    init(url: URL) throws {
+      guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+      else { throw CocoaError(.fileWriteUnknown) }
+      file = try FileHandle(forWritingTo: url)
+      guard deflateInit_(&stream, Z_BEST_SPEED, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+      else { throw CocoaError(.fileWriteUnknown) }
+    }
+    deinit { deflateEnd(&stream); try? file.close() }
+    func append(_ row: inout [UInt8], final: Bool = false) throws {
+      try row.withUnsafeMutableBufferPointer { input in
+        stream.next_in = input.baseAddress
+        stream.avail_in = UInt32(input.count)
+        repeat {
+          var emitted = 0
+          let result = output.withUnsafeMutableBufferPointer { buffer in
+            stream.next_out = buffer.baseAddress
+            stream.avail_out = UInt32(buffer.count)
+            let status = deflate(&stream, final ? Z_FINISH : Z_NO_FLUSH)
+            emitted = buffer.count - Int(stream.avail_out)
+            return status
+          }
+          guard result == Z_OK || result == Z_STREAM_END else { throw CocoaError(.fileWriteUnknown) }
+          if emitted > 0 {
+            try file.write(contentsOf: Data(output.prefix(emitted)))
+            bytes += emitted
+          }
+          if result == Z_STREAM_END { break }
+        } while stream.avail_in > 0 || final
+      }
+    }
+    func finish() throws {
+      var empty = [UInt8]()
+      try append(&empty, final: true)
+      try file.synchronize()
+      try file.close()
+    }
+  }
+
+  @inline(__always) private static func paeth(_ a: Int, _ b: Int, _ c: Int) -> UInt8 {
+    let p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c)
+    return UInt8(pa <= pb && pa <= pc ? a : pb <= pc ? b : c)
+  }
+
+  func write(to destination: URL, checkCancellation: () throws -> Void,
+    requireCapacity: (URL, Int) throws -> Void) throws {
+    let folder = destination.deletingLastPathComponent()
+    let rgbURL = folder.appendingPathComponent(".rgb-\(UUID().uuidString)")
+    let maskURL = folder.appendingPathComponent(".alpha-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: rgbURL); try? FileManager.default.removeItem(at: maskURL) }
+    let rgb = try Deflater(url: rgbURL), mask = try Deflater(url: maskURL)
+    let stride = components + 1, n = width * stride
+    guard n < Int(UInt32.max) else { throw CocoaError(.fileReadCorruptFile) }
+    var prior = [UInt8](repeating: 0, count: n+1), row = prior
+    var colors = [UInt8](repeating: 0, count: width * components)
+    var alphas = [UInt8](repeating: 0, count: width)
+    var stream = z_stream(), rows = 0, used = 0, ended = false
+    guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+    else { throw CocoaError(.fileReadCorruptFile) }
+    defer { inflateEnd(&stream) }
+    func decodeRow() throws {
+      let mode = row[0]
+      guard mode <= 4, rows < height else { throw CocoaError(.fileReadCorruptFile) }
+      row.withUnsafeMutableBufferPointer { current in
+        prior.withUnsafeBufferPointer { previous in
+          let cur = current.baseAddress!, prev = previous.baseAddress!
+          // Filter reconstruction operates on exactly one scanline.
+          for i in 1...n {
+            let left = i > stride ? cur[i-stride] : 0
+            let up = prev[i]
+            let diagonal = i > stride ? prev[i-stride] : 0
+            let predictor: UInt8
+            switch mode {
+            case 1: predictor = left
+            case 2: predictor = up
+            case 3: predictor = UInt8((Int(left) + Int(up)) / 2)
+            case 4: predictor = Self.paeth(Int(left), Int(up), Int(diagonal))
+            default: predictor = 0
+            }
+            cur[i] = cur[i] &+ predictor
+          }
+          colors.withUnsafeMutableBufferPointer { c in
+            alphas.withUnsafeMutableBufferPointer { a in
+              let dst = c.baseAddress!, alpha = a.baseAddress!
+              for x in 0..<width {
+                let source = 1+x*stride
+                for channel in 0..<components { dst[x*components+channel] = cur[source+channel] }
+                alpha[x] = cur[source+components]
+              }
+            }
+          }
+        }
+      }
+      try rgb.append(&colors); try mask.append(&alphas)
+      swap(&row, &prior); rows += 1; used = 0
+      try checkCancellation()
+      if rows % 32 == 0 {
+        // Reserve the remaining raw bytes and final copy of compressed streams.
+        try requireCapacity(folder, (height-rows)*width*stride*2 + rgb.bytes + mask.bytes)
+      }
+    }
+    try input.withUnsafeBytes { raw in
+      let base = raw.bindMemory(to: UInt8.self).baseAddress!
+      for range in ranges {
+        guard !ended || range.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        stream.next_in = UnsafeMutablePointer(mutating: base.advanced(by: range.lowerBound))
+        stream.avail_in = UInt32(range.count)
+        repeat {
+          let previousIn = stream.avail_in
+          var produced = 0
+          let result = row.withUnsafeMutableBufferPointer { output in
+            stream.next_out = output.baseAddress!.advanced(by: used)
+            stream.avail_out = UInt32(output.count-used)
+            let code = inflate(&stream, Z_NO_FLUSH)
+            produced = output.count-used-Int(stream.avail_out)
+            return code
+          }
+          if result == Z_BUF_ERROR && produced == 0 && stream.avail_in == 0 { break }
+          guard result == Z_OK || result == Z_STREAM_END else { throw CocoaError(.fileReadCorruptFile) }
+          used += produced
+          if used == n+1 { try decodeRow() }
+          if result == Z_STREAM_END {
+            guard stream.avail_in == 0 else { throw CocoaError(.fileReadCorruptFile) }
+            ended = true; break
+          }
+          guard produced > 0 || stream.avail_in < previousIn else { throw CocoaError(.fileReadCorruptFile) }
+        } while stream.avail_in > 0 || used == 0
+      }
+    }
+    guard ended, rows == height, used == 0 else { throw CocoaError(.fileReadCorruptFile) }
+    try rgb.finish(); try mask.finish()
+    try requireCapacity(folder, rgb.bytes + mask.bytes)
+    try makePDF(destination, rgb: rgbURL, rgbBytes: rgb.bytes, mask: maskURL, maskBytes: mask.bytes,
+      checkCancellation: checkCancellation)
+  }
+
+  private func makePDF(_ url: URL, rgb: URL, rgbBytes: Int, mask: URL, maskBytes: Int,
+    checkCancellation: () throws -> Void) throws {
+    guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    else { throw CocoaError(.fileWriteUnknown) }
+    let file = try FileHandle(forWritingTo: url)
+    defer { try? file.close() }
+    var offsets = [0], offset = 0
+    func put(_ data: Data) throws { try checkCancellation(); try file.write(contentsOf: data); offset += data.count }
+    func line(_ text: String) throws { try put(Data(text.utf8)) }
+    func begin(_ number: Int) throws { precondition(offsets.count == number); offsets.append(offset); try line("\(number) 0 obj\n") }
+    func copy(_ source: URL) throws {
+      let input = try FileHandle(forReadingFrom: source)
+      defer { try? input.close() }
+      while true {
+        let count = try autoreleasepool {
+          let bytes = try input.read(upToCount: 512*1024) ?? Data()
+          try put(bytes); return bytes.count
+        }
+        if count == 0 { return }
+      }
+    }
+    let w = width, h = height, pageW = orientation >= 5 ? h : w, pageH = orientation >= 5 ? w : h
+    let matrix = [[w,0,0,h,0,0],[-w,0,0,h,w,0],[-w,0,0,-h,w,h],[w,0,0,-h,0,h],
+      [0,-w,-h,0,h,w],[0,-w,h,0,0,w],[0,w,h,0,0,0],[0,w,-h,0,h,0]][orientation-1]
+      .map(String.init).joined(separator: " ")
+    let drawing = "q\n\(matrix) cm\n/Im0 Do\nQ\n"
+    let color = components == 3 ? "/DeviceRGB" : "/DeviceGray"
+    let space = icc == nil ? color : "[/ICCBased 7 0 R]"
+    try line("%PDF-1.4\n")
+    try begin(1); try line("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    try begin(2); try line("<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n")
+    try begin(3); try line("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(pageW) \(pageH)] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>\nendobj\n")
+    try begin(4); try line("<< /Length \(drawing.utf8.count) >>\nstream\n\(drawing)endstream\nendobj\n")
+    try begin(5); try line("<< /Type /XObject /Subtype /Image /Width \(w) /Height \(h) /BitsPerComponent 8 /ColorSpace \(space) /Filter /FlateDecode /SMask 6 0 R /Length \(rgbBytes) >>\nstream\n")
+    try copy(rgb); try line("\nendstream\nendobj\n")
+    try begin(6); try line("<< /Type /XObject /Subtype /Image /Width \(w) /Height \(h) /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode /Length \(maskBytes) >>\nstream\n")
+    try copy(mask); try line("\nendstream\nendobj\n")
+    if let icc {
+      try begin(7); try line("<< /N \(components) /Alternate \(color) /Length \(icc.count) >>\nstream\n")
+      try put(icc); try line("\nendstream\nendobj\n")
+    }
+    let xref = offset
+    try line("xref\n0 \(offsets.count)\n0000000000 65535 f \n")
+    for position in offsets.dropFirst() { try line(String(format: "%010d 00000 n \n", position)) }
+    try line("trailer\n<< /Size \(offsets.count) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n")
+    try file.synchronize()
   }
 }

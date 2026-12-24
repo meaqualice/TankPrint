@@ -820,12 +820,13 @@ struct LargePreviewSheet: View {
   @ObservedObject var model: iPadModel
   @ObservedObject var document: DocumentSession
   @Environment(\.dismiss) private var dismiss
-  @State private var data: Data?
+  @StateObject private var load = LargePreviewLoad()
 
   var body: some View {
+    let request = document.previewRequests().first
     NavigationStack {
       ZStack {
-        if let data {
+        if let data = load.data(for: request?.key) {
           PDFPreviewView(
             data: data,
             showBoundary: document.boundary,
@@ -861,9 +862,9 @@ struct LargePreviewSheet: View {
           .disabled(document.index + 1 >= document.faces.count)
         }
       }
-      .task(id: document.previewRequests().first?.key) {
-        guard let current = document.previewRequests().first else { return }
-        data = try? await document.previewCache.render(current)
+      .task(id: request?.key) {
+        await load.load(request, current: { document.previewRequests().first?.key },
+          render: { try await document.previewCache.render($0) })
       }
     }
   }

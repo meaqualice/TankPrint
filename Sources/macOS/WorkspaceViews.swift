@@ -223,8 +223,11 @@ private struct SideThumbnail: View {
       do {
         let data = try await cache.render(request)
         try Task.checkCancellation()
-        image = PDFDocument(data: data)?.page(at: 0)?.thumbnail(
-          of: CGSize(width: 160, height: 192), for: .mediaBox)
+        let bytes = try await BackgroundRead.run(seconds: 30) { _ in
+          autoreleasepool { Platform.pdfThumbnailData(data, size: CGSize(width: 160, height: 192)) }
+        }
+        try Task.checkCancellation()
+        image = bytes.flatMap { NSImage(data: $0) }
         failed = image == nil
       } catch { if !Task.isCancelled { failed = true } }
     }

@@ -128,10 +128,7 @@ struct ImposedThumbnail: View {
       guard let data = try? await cache.render(request) else { return }
       do {
         let bytes = try await BackgroundRead.run(seconds: 30) { _ in
-          autoreleasepool {
-            PDFDocument(data: data)?.page(at: 0)?.thumbnail(
-              of: CGSize(width: 152, height: 192), for: .mediaBox).pngData()
-          }
+          autoreleasepool { Platform.pdfThumbnailData(data, size: CGSize(width: 152, height: 192)) }
         }
         try Task.checkCancellation()
         image = bytes.flatMap { UIImage(data: $0) }

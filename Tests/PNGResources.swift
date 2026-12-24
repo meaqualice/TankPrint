@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
+import zlib
 
 enum PNGResources {
   private static let width = 6000, height = 4000
@@ -97,7 +98,74 @@ enum PNGResources {
     guard passed else { throw Problem("lossless full-size ICC image/alpha stream missing") }
   }
 
+  // Exercise every PNG row filter and awkward IDAT boundaries, checking
+  // decoded PDF color/alpha streams byte-for-byte (including alpha=0 samples
+  // that a rendered-pixel oracle cannot see).
+  private static func exactSamples(at directory: URL, components: Int) throws {
+    let w = 7, h = 5, pixelStride = components+1, n = w*pixelStride
+    var filtered = [UInt8](), expectedColor = [UInt8](), expectedAlpha = [UInt8]()
+    var previous = [UInt8](repeating: 0, count: n)
+    for y in 0..<h {
+      let row = (0..<n).map { index in UInt8(truncatingIfNeeded: index*71 + y*43) }
+      filtered.append(UInt8(y))
+      for i in 0..<n {
+        let a = i >= pixelStride ? Int(row[i-pixelStride]) : 0
+        let b = Int(previous[i]), c = i >= pixelStride ? Int(previous[i-pixelStride]) : 0
+        let pa = abs(b-c), pb = abs(a-c), pc = abs(a+b-2*c)
+        let prediction = [0, a, b, (a+b)/2, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][y]
+        filtered.append(row[i] &- UInt8(prediction))
+      }
+      for x in 0..<w {
+        expectedColor += Array(row[(x*pixelStride)..<(x*pixelStride+components)])
+        expectedAlpha.append(row[x*pixelStride+components])
+      }
+      previous = row
+    }
+    var compressed = [UInt8](repeating: 0, count: Int(compressBound(UInt(filtered.count))))
+    var length = UInt(compressed.count)
+    let rc = compressed.withUnsafeMutableBufferPointer { dst in
+      filtered.withUnsafeBufferPointer { src in
+        compress2(dst.baseAddress, &length, src.baseAddress, UInt(src.count), Z_BEST_SPEED)
+      }
+    }
+    precondition(rc == Z_OK)
+    compressed = Array(compressed.prefix(Int(length)))
+    func be(_ n: UInt32) -> Data { Data([UInt8(n >> 24), UInt8(truncatingIfNeeded: n >> 16),
+      UInt8(truncatingIfNeeded: n >> 8), UInt8(truncatingIfNeeded: n)]) }
+    func chunk(_ kind: String, _ value: Data) -> Data {
+      let body = Data(kind.utf8) + value
+      let crc = body.withUnsafeBytes { raw in crc32(0, raw.bindMemory(to: UInt8.self).baseAddress!, UInt32(raw.count)) }
+      return be(UInt32(value.count)) + body + be(UInt32(crc))
+    }
+    let data = Data([137,80,78,71,13,10,26,10]) + chunk("IHDR", be(UInt32(w)) + be(UInt32(h)) +
+      Data([8, components == 3 ? 6 : 4, 0,0,0])) +
+      chunk("IDAT", Data(compressed.prefix(1))) +
+      chunk("IDAT", Data(compressed[1..<3])) +
+      chunk("IDAT", Data(compressed.dropFirst(3))) + chunk("IEND", Data())
+    let url = directory.appendingPathComponent("exact-\(components).png")
+    try data.write(to: url)
+    let source = try DocumentImporter.importFile(url, named: url.lastPathComponent)
+    defer { DocumentImporter.removeLocalCopy(for: source) }
+    let folder = source.originalURL!.deletingLastPathComponent()
+    guard let backing = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      .first(where: { $0.lastPathComponent.hasPrefix(".image-") }),
+      let pdf = CGPDFDocument(backing as CFURL), let page = pdf.page(at: 1), let dict = page.dictionary
+    else { throw Problem("exact sample backing") }
+    var resources: CGPDFDictionaryRef?, objects: CGPDFDictionaryRef?, image: CGPDFStreamRef?, mask: CGPDFStreamRef?
+    guard CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources,
+      CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects,
+      CGPDFDictionaryGetStream(objects, "Im0", &image), let image, let entries = CGPDFStreamGetDictionary(image),
+      CGPDFDictionaryGetStream(entries, "SMask", &mask), let mask else { throw Problem("exact image/mask streams") }
+    var format = CGPDFDataFormat.raw
+    guard let samples = CGPDFStreamCopyData(image, &format) as Data?, format == .raw,
+      let alpha = CGPDFStreamCopyData(mask, &format) as Data?, format == .raw,
+      samples == Data(expectedColor), alpha == Data(expectedAlpha)
+    else { throw Problem("8-bit PNG original samples differ for \(components) components") }
+  }
+
   static func imageChecks(at directory: URL) throws {
+    try exactSamples(at: directory, components: 3)
+    try exactSamples(at: directory, components: 1)
     let image = try makeImage(width: 40, height: 24, alpha: true, p3: true)
     for orientation in 1...8 {
       let url = directory.appendingPathComponent("orientation-\(orientation).png")
@@ -147,8 +215,8 @@ enum PNGResources {
     let after = (try? FileManager.default.contentsOfDirectory(atPath: DocumentImporter.importsDirectory.path)) ?? []
     precondition(Set(before) == Set(after))
 
-    // Native CGContext draw is synchronous. A drop/Task canceled while it is
-    // completing must not publish the file, including a late completed page.
+    // Cancel during alpha row extraction. Neither the temporary color/mask
+    // streams nor a partly constructed output may remain visible.
     var checks = 0
     let small = directory.appendingPathComponent("orientation-1.png")
     let prior = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -161,7 +229,7 @@ enum PNGResources {
     } catch is CancellationError {}
     let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     precondition(checks == 3 && Set(prior) == Set(remaining))
-    print("PASS PNG 8 orientations, full pixel dimensions, lossless ICCBased/alpha XObject, budget and canceled-file cleanup")
+    print("PASS PNG 8 orientations, full pixel dimensions, lossless ICCBased/alpha XObject, five filters and exact samples, budget and canceled-file cleanup")
   }
 
   static func stress(_ which: String, at directory: URL) throws {
@@ -183,6 +251,14 @@ enum PNGResources {
     let source = try DocumentImporter.importFile(url, named: name)
     report("import")
     defer { DocumentImporter.removeLocalCopy(for: source) }
+    if which == "png-alpha" {
+      let folder = source.originalURL!.deletingLastPathComponent()
+      guard let backing = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        .first(where: { $0.lastPathComponent.hasPrefix(".image-") }),
+        let pdf = CGPDFDocument(backing as CFURL), let page = pdf.page(at: 1)
+      else { throw Problem("streamed alpha PNG backing missing") }
+      try imageResource(of: page, width: width, height: height, alpha: true)
+    }
     try source.verifyOriginal()
     report("verify")
     precondition(source.pageCount == 1)
@@ -199,6 +275,20 @@ enum PNGResources {
     // corner against renderer's white paper, not only their page count.
     var reference: [UInt8]?
     let box = CGRect(x: 0, y: 0, width: 96, height: 96)
+    let tiny = try makeImage(width: 60, height: 40, alpha: which == "png-alpha", p3: which == "png-alpha")
+    let tinyFiles = try PrintFiles()
+    defer { withExtendedLifetime(tinyFiles) {} }
+    let tinyURL = tinyFiles.folder.appendingPathComponent("tiny.png")
+    try write(tiny, to: tinyURL, kind: .png)
+    let tinySource = try DocumentImporter.importFile(tinyURL, named: "reference.png")
+    defer { DocumentImporter.removeLocalCopy(for: tinySource) }
+    let referencePDF = try Renderer.pdf([tinySource], [Face(0, [0])], Options(color: 0))
+    guard let referenceDoc = CGPDFDocument(CGDataProvider(data: referencePDF as CFData)!),
+      let referencePage = referenceDoc.page(at: 1) else { throw Problem("tiny reference PDF") }
+    let slot = Options(color: 0).slots[0]
+    let scale = min(slot.width / CGFloat(width), slot.height / CGFloat(height))
+    let fitted = CGRect(x: slot.midX - CGFloat(width)*scale/2, y: slot.midY - CGFloat(height)*scale/2,
+      width: CGFloat(width)*scale, height: CGFloat(height)*scale)
     for i in 1...3 {
       guard let page = pdf.page(at: i) else { throw Problem("missing copy \(i)") }
       let pixels = try rendered(width: 96, height: 96) { ctx in
@@ -210,6 +300,33 @@ enum PNGResources {
         pixels[base+3] > 240 && (0...2).contains { pixels[base+$0] < 180 }
       }.count
       guard nonwhite > 500 else { throw Problem("missing photo ink") }
+      // An identical blank/wrong copy would pass the equality check above.
+      // Compare against the tiny *independently generated* color oracle at
+      // every inner pixel row. This samples across band seams, not just four
+      // corners, and catches a vertically flipped/omitted/misordered strip.
+      let transform = page.getDrawingTransform(.mediaBox, rect: box, rotate: 0, preserveAspectRatio: true)
+      let imageBounds = fitted.applying(transform)
+      // Use the same PDF paper compositor for the non-banded small image.
+      // Comparing directly to a bitmap would use a different blend space.
+      let oracle = try rendered(width: 96, height: 96) { ctx in
+        ctx.concatenate(referencePage.getDrawingTransform(.mediaBox, rect: box, rotate: 0, preserveAspectRatio: true))
+        ctx.drawPDFPage(referencePage)
+      }
+      let tolerance = which == "heic" ? 13 : 6
+      for y in 0..<96 {
+        let center = CGFloat(96 - y) - 0.5
+        guard center > imageBounds.minY + 2, center < imageBounds.maxY - 2,
+          abs(center - imageBounds.midY) > 2 else { continue }
+        for fraction in [0.25, 0.75] {
+          let x = Int(imageBounds.minX + imageBounds.width * fraction)
+          let base = (y*96+x)*4
+          guard zip(pixels[base..<base+4], oracle[base..<base+4])
+            .allSatisfy({ abs(Int($0)-Int($1)) <= tolerance })
+          else {
+            throw Problem("copy \(i) \(which) reference color/band at \(x),\(y): \(pixels[base..<base+4]) vs \(oracle[base..<base+4])")
+          }
+        }
+      }
     }
     var usage = rusage()
     guard getrusage(RUSAGE_SELF, &usage) == 0 else { throw Problem("getrusage") }

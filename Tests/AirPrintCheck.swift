@@ -448,6 +448,80 @@ private final class CopyCancelProbe: @unchecked Sendable {
     print("PASS prior-pass conflict cancels direct second-pass transformation and preserves recovery")
   }
 
+  // Force arbitrary return order without sleeping or relying on PDF render
+  // duration. A canceled render deliberately ignores cancellation until released.
+  @MainActor private final class PreviewGate {
+    private var continuation: CheckedContinuation<Data, Error>?
+    var entered: Bool { continuation != nil }
+    func render(_ request: PreviewRequest) async throws -> Data {
+      try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+    func finish(_ result: Result<Data, Error>) {
+      let pending = continuation
+      continuation = nil
+      pending!.resume(with: result)
+    }
+  }
+
+  @MainActor private static func checkLargePreviewPublication() async throws {
+    let source = try original(1, 2)
+    let a = PreviewRequest(source, [0], Options())
+    let b = PreviewRequest(source, [1], Options())
+    let first = Data([1]), second = Data([2]), latestA = Data([3])
+    let display = LargePreviewLoad()
+    var current: PreviewRequest.Key? = a.key
+    func entered(_ gate: PreviewGate) async throws {
+      for _ in 0..<1000 {
+        if gate.entered { return }
+        await Task.yield()
+      }
+      throw Problem("Large preview fixture did not enter renderer")
+    }
+    func load(_ request: PreviewRequest, _ gate: PreviewGate) -> Task<Void, Never> {
+      Task { await display.load(request, current: { current }, render: gate.render) }
+    }
+    func publish(_ request: PreviewRequest, _ bytes: Data) async {
+      current = request.key
+      await display.load(request, current: { current }, render: { _ in bytes })
+    }
+    for late: Result<Data, Error> in [.success(first), .failure(Problem("stale PDF decode")), .failure(CancellationError())] {
+      current = a.key
+      let gate = PreviewGate(), old = load(a, gate)
+      try await entered(gate)
+      await publish(b, second)
+      old.cancel() // SwiftUI cancels on id change, even if its renderer is still running.
+      gate.finish(late)
+      await old.value
+      precondition(display.data(for: b.key) == second && display.data(for: a.key) == nil)
+    }
+
+    // Reusing the same key must still invalidate the original render.
+    current = a.key
+    let gate = PreviewGate(), old = load(a, gate)
+    try await entered(gate)
+    await publish(b, second)
+    await publish(a, latestA)
+    gate.finish(.success(first))
+    await old.value
+    precondition(display.data(for: a.key) == latestA)
+
+    // Clear data for an actual current failure; a closed/missing page also clears
+    // the display, and late completion cannot reintroduce the deleted page.
+    await display.load(a, current: { current }, render: { _ in throw Problem("current") })
+    precondition(display.data(for: a.key) == nil)
+    let closingGate = PreviewGate(), closing = load(a, closingGate)
+    try await entered(closingGate)
+    current = nil
+    await display.load(nil, current: { current }, render: { _ in preconditionFailure("Empty preview rendered") })
+    closing.cancel()
+    closingGate.finish(.success(first))
+    await closing.value
+    precondition(display.data(for: a.key) == nil && display.data(for: nil) == nil)
+    await publish(b, second)
+    precondition(display.data(for: b.key) == second)
+    print("PASS iPad large preview: late success/failure/cancel, A-B-A revision, current failure and closed-page clearing")
+  }
+
   @MainActor static func main() async throws {
     if CommandLine.arguments.count == 3 {
       let directory = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -464,6 +538,7 @@ private final class CopyCancelProbe: @unchecked Sendable {
       }
       return
     }
+    try await checkLargePreviewPublication()
     let root = try PrintFiles()
     defer { withExtendedLifetime(root) {} }
     try await checkDirectHandoff(root)

@@ -17,6 +17,31 @@ import PDFKit
   precondition(neighbors.map(\.key.pages) == [[1], [0], [2]])
   let cache = PreviewCache(limit: 2)
   let data = try await cache.render(neighbors[0])
+  // Use the same shared worker as the production imposed thumbnails and
+  // prove that a generated image has visible document content, not only bytes.
+  func darkPixels(_ bitmap: NSBitmapImageRep) -> Int {
+    guard let image = bitmap.cgImage else { return 0 }
+    var pixels = [UInt8](repeating: 255, count: 64 * 64)
+    let drawn = pixels.withUnsafeMutableBytes { storage -> Bool in
+      guard let context = CGContext(data: storage.baseAddress, width: 64, height: 64,
+        bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+      context.setFillColor(gray: 1, alpha: 1)
+      let area = CGRect(x: 0, y: 0, width: 64, height: 64)
+      context.fill(area)
+      context.draw(image, in: area)
+      return true
+    }
+    return drawn ? pixels.filter { $0 < 220 }.count : 0
+  }
+  let previewImage = try await BackgroundRead.run(seconds: 30) { _ in
+    precondition(!Thread.isMainThread)
+    return Platform.pdfThumbnailData(data, size: CGSize(width: 160, height: 192))
+  }
+  guard let previewImage, let imposed = NSBitmapImageRep(data: previewImage) else {
+    throw Problem("Imposed thumbnail failed")
+  }
+  precondition(darkPixels(imposed) > 100)
   s.zoom = 2
   s.copies = 99
   s.o.quality = 2
@@ -71,10 +96,16 @@ import PDFKit
   try Data([42]).write(to: temp.front)
   precondition(!check(imported).errors.isEmpty)
   let png = temp.folder.appendingPathComponent("test.png")
-  let image = PDFDocument(data: pdf)!.page(at: 0)!.thumbnail(
-    of: CGSize(width: 200, height: 300), for: .mediaBox)
-  try NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(
-    using: .png, properties: [:])!.write(to: png)
+  let thumbnail = try await BackgroundRead.run(seconds: 30) { _ in
+    precondition(!Thread.isMainThread)
+    return Platform.pdfThumbnailData(pdf, size: CGSize(width: 200, height: 300))
+  }
+  guard let thumbnail, let image = NSBitmapImageRep(data: thumbnail) else {
+    throw Problem("Chart thumbnail failed")
+  }
+  precondition(darkPixels(image) > 200)
+  try image.representation(using: .png, properties: [:])!.write(to: png)
+  print("PASS PDF thumbnail lifetime and nonwhite pixels for imposed and original chart images")
   let photo = try Source(url: png)
   precondition(check(photo).errors.isEmpty)
   try Data([1]).write(to: png)

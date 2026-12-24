@@ -40,6 +40,46 @@ struct JSONDocument: FileDocument {
   }
 }
 
+// SwiftUI cancels the old task when the page key changes, but a cooperative
+// render may still return (or throw) later. Only the newest request can
+// publish, including repeated A -> B -> A flips and late cancel failures.
+@MainActor final class LargePreviewLoad: ObservableObject {
+  private struct Output {
+    let key: PreviewRequest.Key
+    let bytes: Data
+  }
+
+  @Published private var output: Output?
+  private var revision = 0
+
+  func data(for key: PreviewRequest.Key?) -> Data? {
+    guard let key, output?.key == key else { return nil }
+    return output?.bytes
+  }
+
+  func load(
+    _ request: PreviewRequest?, current: () -> PreviewRequest.Key?,
+    render: (PreviewRequest) async throws -> Data
+  ) async {
+    let key = request?.key
+    guard !Task.isCancelled, current() == key else { return }
+    revision &+= 1
+    let ticket = revision
+    output = nil
+    guard let request else { return }
+    do {
+      let bytes = try await render(request)
+      guard !Task.isCancelled, revision == ticket, current() == key else { return }
+      output = Output(key: request.key, bytes: bytes)
+    } catch is CancellationError {
+      // The next request (or a closed preview) owns the display.
+    } catch {
+      guard !Task.isCancelled, revision == ticket, current() == key else { return }
+      output = nil
+    }
+  }
+}
+
 @MainActor final class iPadModel: ObservableObject {
   enum Tab: Hashable {
     case studio, jobs, presets, settings

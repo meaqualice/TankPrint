@@ -21,7 +21,7 @@ import PDFKit
   precondition(s.planBuilds == initial + 1)
   s.rangeText = "1-2"
   precondition(s.plan.sheets == 1 && s.planBuilds == initial + 2)
-  s.docs = [Source(original.document)]
+  s.docs = [Source(PDFDocument(data: original.pdfData()!)!)]
   precondition(s.faces.count == 2 && s.planBuilds == initial + 3)
   s.copies = 3
   precondition(s.plan.sheets == 3)
@@ -125,4 +125,74 @@ import PDFKit
   precondition(
     !device.adjustment.isEmpty && report.text == tr("The operation timed out. Try again."))
   print("PASS P1-7 慢队列、进程超时、主动取消、过期结果不覆盖当前设备")
+  try await checkConcurrentWindows()
+}
+
+// The same retained Source is shared by two windows and their independent
+// preview caches. Neither a canceled export nor a late flip may win a race.
+@MainActor private func checkConcurrentWindows() async throws {
+  let files = try PrintFiles()
+  defer { withExtendedLifetime(files) {} }
+  let context = WorkspaceContext()
+  let main = Studio(recovery: RecoveryStore(folder: files.folder.appendingPathComponent("main")), context: context)
+  let quick = Studio(recovery: RecoveryStore(folder: files.folder.appendingPathComponent("quick")), context: context)
+  let labels = (1...4).map { PhysicalPrinterPDF.Label(document: 5, page: $0) }
+  let data = try PhysicalPrinterPDF.generate(labels)
+  let gate = DispatchSemaphore(value: 0), started = DispatchSemaphore(value: 0)
+  var source = Source(PDFDocument(data: data)!)
+  source.external = ExternalSource(url: files.folder.appendingPathComponent("input"), verify: {
+    precondition(!Thread.isMainThread)
+    started.signal()
+    precondition(gate.wait(timeout: .now() + 10) == .success)
+  }, payload: 0)
+  for window in [main, quick] { window.docs = [source]; window.o = Options(color: 0, duplex: 0) }
+  let sentinel = Data([0x31])
+  try sentinel.write(to: files.front)
+  main.prepareExport(to: files.front)
+  quick.prepareExport(to: files.back)
+  func startedNow() -> Bool { started.wait(timeout: .now()) == .success }
+  for _ in 0..<2 {
+    var entered = false
+    for _ in 0..<1500 {
+      if startedNow() { entered = true; break }
+      try await Task.sleep(for: .milliseconds(3))
+    }
+    precondition(entered, "exports should run concurrently")
+  }
+  // Both renderers were admitted. Closing one window must cancel only its side.
+  main.windowDidClose()
+  for _ in 0..<8 { gate.signal() }
+  try await idle(main)
+  try await idle(quick)
+  let original = try Data(contentsOf: files.front)
+  precondition(original == sentinel && !quick.busy)
+  let slot = main.o.slots[0]
+  let k = max(240 / slot.width, 320 / slot.height)
+  let transform = CGAffineTransform(translationX: 120, y: 160).scaledBy(x: k, y: k)
+    .translatedBy(x: -slot.midX, y: -slot.midY)
+  let finished = try PhysicalPrinterPDF.read(Data(contentsOf: files.back), transform: transform)
+  precondition(finished == labels)
+
+  // Rapid paging while the second window exports the same PDFKit source.
+  // SwiftUI's .task(id:) uses this same cancel/render/check sequence.
+  quick.prepareExport(to: files.back)
+  var latest: Task<Data, Error>?
+  for i in 0..<40 {
+    main.index = i % 4
+    let request = main.previewRequests()[0], cache = main.previewCache
+    latest?.cancel()
+    latest = Task {
+      let result = try await cache.render(request)
+      try Task.checkCancellation()
+      return result
+    }
+    await Task.yield()
+  }
+  let image = try await latest!.value
+  let visible = try PhysicalPrinterPDF.read(image, transform: transform)
+  precondition(visible == [labels[3]])
+  try await idle(quick)
+  let leftover = try FileManager.default.contentsOfDirectory(atPath: files.folder.path)
+  precondition(!leftover.contains { $0.hasPrefix(".") && $0.hasSuffix(".pdf") })
+  print("PASS rapid flips and shared PDFKit source across concurrent exports; closing one window protects its target and preserves the other")
 }

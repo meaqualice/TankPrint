@@ -57,8 +57,29 @@ static inline ipp_t *tp_attributes(cups_dest_t *dest, int device) {
     return tp_query(dest, device, 0);
 }
 
+// Send hold/release/cancel to the same configured scheduler used for Get-Jobs.
+static inline int tp_control_job(const char *queue, int id, ipp_op_t op) {
+    if (!queue || id <= 0 || (op != IPP_OP_HOLD_JOB && op != IPP_OP_RELEASE_JOB &&
+                             op != IPP_OP_CANCEL_JOB)) return 0;
+    char resource[1024], uri[2048];
+    int n = snprintf(resource, sizeof resource, "/printers/%s", queue);
+    if (n <= 0 || (size_t)n >= sizeof resource ||
+        httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof uri, "ipp", NULL, "localhost", ippPort(),
+                        resource) != HTTP_URI_STATUS_OK) return 0;
+    ipp_t *req = ippNewRequest(op);
+    if (!req) return 0;
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    ippAddInteger(req, IPP_TAG_OPERATION, IPP_TAG_INTEGER, "job-id", id);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
+    ipp_t *response = cupsDoRequest(NULL, req, resource);
+    if (!response) return 0;
+    int ok = ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST;
+    ippDelete(response);
+    return ok;
+}
+
 // Optional scheduler count. Never infer physical output from job state or impressions.
-static inline void tp_job_detail(int id, char *buffer, size_t size, int *sheets) {
+static inline void tp_job_detail(int id, const char *expected_name, char *buffer, size_t size, int *sheets) {
     *sheets = -1;
     char uri[128];
     snprintf(uri, sizeof uri, "ipp://localhost/jobs/%d", id);
@@ -66,11 +87,14 @@ static inline void tp_job_detail(int id, char *buffer, size_t size, int *sheets)
     if (!req) return;
     ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "job-uri", NULL, uri);
     ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, cupsUser());
-    const char *attrs[] = {"job-state-message", "job-state-reasons", "job-media-sheets-completed"};
-    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 3, NULL, attrs);
+    const char *attrs[] = {"job-state-message", "job-state-reasons", "job-media-sheets-completed", "job-name"};
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 4, NULL, attrs);
     ipp_t *response = cupsDoRequest(NULL, req, "/jobs/");
     if (!response) return;
-    if (ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST) {
+    ipp_attribute_t *name = ippFindAttribute(response, "job-name", IPP_TAG_ZERO);
+    const char *actual_name = name ? ippGetString(name, 0, NULL) : NULL;
+    if (ippGetStatusCode(response) < IPP_STATUS_ERROR_BAD_REQUEST &&
+        actual_name && expected_name && !strcmp(actual_name, expected_name)) {
         ipp_attribute_t *count = ippFindAttribute(response, attrs[2], IPP_TAG_INTEGER);
         if (count) *sheets = ippGetInteger(count, 0);
         for (int i = 0; i < 2; i++) {

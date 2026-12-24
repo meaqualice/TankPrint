@@ -137,7 +137,7 @@ struct LargePreview: View {
 struct LayoutControls: View {
   @ObservedObject var s: Studio
   var body: some View {
-    Picker(tr("Layout"), selection: Binding(get: { s.o.layout.mode }, set: s.changeMode)) {
+    Picker(tr("Layout"), selection: Binding(get: { s.o.layout.mode }, set: { s.changeMode($0) })) {
       Text(tr("Grid")).tag(Layout.Mode.grid)
       Text(tr("Repeat page")).tag(Layout.Mode.repeatPage)
       Text(tr("Booklet")).tag(Layout.Mode.booklet)
@@ -189,15 +189,16 @@ private struct PageThumbnail: View {
       } else {
         ProgressView().controlSize(.small)
       }
-    }.frame(width: 80, height: 96).task(id: source.id) {
+    }.frame(width: 80, height: 96).task(id: "\(source.id)-\(page)") {
       image = nil
-      let next = await Task.detached(priority: .utility) {
-        source.drawLock.withLock {
-          source.document.page(at: page)?.thumbnail(
-            of: CGSize(width: 160, height: 192), for: .cropBox)
+      let doc = source, index = page
+      do {
+        let data = try await BackgroundRead.run(seconds: 30) { _ in
+          autoreleasepool { doc.thumbnailData(page: index, size: CGSize(width: 160, height: 192)) }
         }
-      }.value
-      if !Task.isCancelled { image = next }
+        try Task.checkCancellation()
+        image = data.flatMap { NSImage(data: $0) }
+      } catch { /* A new page or a closed view doesn't need this thumbnail. */ }
     }
   }
 }
@@ -222,8 +223,11 @@ private struct SideThumbnail: View {
       do {
         let data = try await cache.render(request)
         try Task.checkCancellation()
-        image = PDFDocument(data: data)?.page(at: 0)?.thumbnail(
-          of: CGSize(width: 160, height: 192), for: .mediaBox)
+        let bytes = try await BackgroundRead.run(seconds: 30) { _ in
+          autoreleasepool { Platform.pdfThumbnailData(data, size: CGSize(width: 160, height: 192)) }
+        }
+        try Task.checkCancellation()
+        image = bytes.flatMap { NSImage(data: $0) }
         failed = image == nil
       } catch { if !Task.isCancelled { failed = true } }
     }

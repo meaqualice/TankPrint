@@ -36,7 +36,7 @@ final class PrintFiles: Sendable {
     try Task.checkCancellation()
     guard plan.twoPass else { return nil }
     guard plan.layout.documents == sources.map(\.id),
-      plan.layout.counts == sources.map({ $0.document.pageCount })
+      plan.layout.counts == sources.map({ $0.pageCount })
     else { throw SubmissionBlock.changed }
     return try RenderedPair(
       files: self, plan: plan, first: RecoveryStore.digest(front),
@@ -63,13 +63,32 @@ final class BackDispatch: @unchecked Sendable {
   let attempt: UUID?
   let prior: [RecoveryStore.Attempt]
   let requireAll: Bool
-  init(attempt: UUID? = nil, prior: [RecoveryStore.Attempt] = [], requireAll: Bool = false) {
+  // Unlike a journaled manual pass, a single-pass retry must positively
+  // identify the old canceled/aborted job. A purged history is not proof.
+  struct RetryReceipt: Sendable {
+    let attempt: UUID
+    let number: Int32
+    let state: JobState
+  }
+  let retryOf: RetryReceipt?
+  private let stateChanged: @Sendable () -> Void
+  init(attempt: UUID? = nil, prior: [RecoveryStore.Attempt] = [], requireAll: Bool = false,
+       retryOf: RetryReceipt? = nil, stateChanged: @escaping @Sendable () -> Void = {}) {
+    self.stateChanged = stateChanged
+    self.retryOf = retryOf
     self.requireAll = requireAll
     self.attempt = attempt
     self.prior = prior
   }
 
   func validatePriorJobs(titles: [Int32: String], states: [Int32: JobState]) throws {
+    if let old = retryOf {
+      let name = "TankPrint-" + old.attempt.uuidString
+      guard old.number > 0, titles[old.number] == name,
+        titles.values.filter({ $0 == name }).count == 1 else { throw SubmissionBlock.replaced }
+      guard old.state == .aborted || old.state == .canceled, states[old.number] == old.state
+      else { throw SubmissionBlock.changed }
+    }
     for old in prior where old.result != .blocked {
       let expected = "TankPrint-" + old.id.uuidString
       let matches = titles.filter { $0.value == expected }.keys
@@ -92,19 +111,58 @@ final class BackDispatch: @unchecked Sendable {
   private let lock = NSLock()
   private enum Phase { case waiting, canceled, sending }
   private var phase = Phase.waiting
+  private var cancelObservers = [UUID: @Sendable () -> Void]()
+  @discardableResult func observeCancellation(_ cancel: @escaping @Sendable () -> Void) -> UUID {
+    let id = UUID()
+    let alreadyCancelled = lock.withLock { () -> Bool in
+      if phase == .waiting { cancelObservers[id] = cancel }
+      return phase == .canceled
+    }
+    if alreadyCancelled { cancel() }
+    return id
+  }
+  func forgetObserver(_ id: UUID) { lock.withLock { cancelObservers[id] = nil } }
+
+  // Drive existing Task.checkCancellation() calls in hashing, extraction and
+  // rendering from exactly the same gate as the final transport handoff.
+  func value<T: Sendable>(of task: Task<T, Error>) async throws -> T {
+    let token = observeCancellation { task.cancel() }
+    defer { forgetObserver(token) }
+    do { return try await task.value }
+    catch is CancellationError { throw SubmissionBlock.canceled }
+  }
+  var hasBegun: Bool { lock.withLock { phase == .sending } }
+  var canBegin: Bool { lock.withLock { phase == .waiting } }
+  func checkWaiting() throws {
+    try Task.checkCancellation()
+    guard canBegin else { throw SubmissionBlock.canceled }
+  }
   func begin() -> Bool {
-    lock.withLock {
+    let changed = lock.withLock {
       guard phase == .waiting else { return false }
       phase = .sending
+      cancelObservers.removeAll()
       return true
     }
+    if changed { stateChanged() }
+    return changed
   }
   func cancelBeforeSend() -> Bool {
-    lock.withLock {
-      if phase == .sending { return false }
-      phase = .canceled
-      return true
+    var callbacks = [@Sendable () -> Void]()
+    let result = lock.withLock { () -> (accepted: Bool, changed: Bool) in
+      switch phase {
+      case .waiting:
+        phase = .canceled
+        callbacks = Array(cancelObservers.values)
+        cancelObservers.removeAll()
+        return (true, true)
+      case .canceled: return (true, false)
+      case .sending: return (false, false)
+      }
     }
+    for cancel in callbacks { cancel() } // never run callbacks while holding the dispatch lock
+    if result.changed { stateChanged() }
+    return result.accepted
   }
 }
 
@@ -135,10 +193,12 @@ struct PendingBack {
 
 // All these failures occur before spooling. They must never create
 // an unacknowledged job or consume an existing retry.
-enum SubmissionBlock: LocalizedError {
+enum SubmissionBlock: LocalizedError, Equatable {
   case unavailable, replaced, unknown, refused, unsupported, changed, canceled
+  case preparation(String)
   var errorDescription: String? {
     switch self {
+    case .preparation(let reason): return reason
     case .unavailable:
       #if os(macOS)
         return tr(
@@ -166,14 +226,14 @@ enum SubmissionBlock: LocalizedError {
   }
 }
 
-struct PrintTransport {
-  let list: () -> [Printer]
-  let inspect: (Printer) -> (DeviceState, PrinterCapabilities)
-  let spool: (String, URL, [String]) throws -> Int32
-  var spoolAttempt: ((String, URL, [String], UUID) throws -> Int32)?
+struct PrintTransport: Sendable {
+  let list: @Sendable () -> [Printer]
+  let inspect: @Sendable (Printer) -> (DeviceState, PrinterCapabilities)
+  let spool: @Sendable (String, URL, [String]) throws -> Int32
+  var spoolAttempt: (@Sendable (String, URL, [String], UUID) throws -> Int32)?
   // Backends without CUPS option strings receive the exact checked request.
-  var spoolRequest: ((Submission, URL, UUID?) throws -> Int32)? = nil
-  var checkPriorJobs: ((String, BackDispatch) throws -> Void)? = nil
+  var spoolRequest: (@Sendable (Submission, URL, PrintFiles, BackDispatch) throws -> Int32)? = nil
+  var checkPriorJobs: (@Sendable (String, BackDispatch) throws -> Void)? = nil
 }
 
 struct Submission: Codable, Equatable {
@@ -229,7 +289,8 @@ struct Submission: Codable, Equatable {
     return fresh
   }
 
-  func send(_ file: URL, via transport: PrintTransport, gate: BackDispatch?) throws -> Int32 {
+  func send(_ file: URL, via transport: PrintTransport, gate: BackDispatch?, owner: PrintFiles? = nil) throws -> Int32 {
+    try gate?.checkWaiting()
     func destination() throws -> Printer {
       guard let printer = transport.list().first(where: { $0.id == queue }), !printer.paused else {
         throw SubmissionBlock.unavailable
@@ -243,10 +304,22 @@ struct Submission: Codable, Equatable {
     let fresh = try checkedArguments(current)
     // Inspection can block on network I/O. Recheck identity and the cancel gate
     // after it, before the only call that can create a job.
-    if transport.spoolAttempt != nil, let gate { try transport.checkPriorJobs?(queue, gate) }
+    if transport.spoolAttempt != nil, let gate {
+      if gate.retryOf != nil && transport.checkPriorJobs == nil { throw SubmissionBlock.unknown }
+      try transport.checkPriorJobs?(queue, gate)
+    }
     _ = try destination()
+    if let spool = transport.spoolRequest {
+      // AirPrint still has reversible packet work (and a main-actor hop).
+      // Only that backend knows the true handoff. Keep the referenced source
+      // owner alive through the asynchronous PrintKit callback, not just wait().
+      guard let owner, file == owner.front || file == owner.back else { throw SubmissionBlock.changed }
+      let handoff = gate ?? BackDispatch()
+      try handoff.checkWaiting()
+      return try spool(self, file, owner, handoff)
+    }
+    // For synchronous CUPS the next call is the actual transport handoff.
     guard gate?.begin() != false else { throw SubmissionBlock.canceled }
-    if let spool = transport.spoolRequest { return try spool(self, file, gate?.attempt) }
     if let attempt = gate?.attempt, let spool = transport.spoolAttempt {
       return try spool(queue, file, fresh, attempt)
     }
@@ -327,6 +400,20 @@ struct TrackedJob: Identifiable {
       if misses >= 3 { state = .unknown }
     }
   }
+  // A tagged single-pass receipt has no paper journal to reconcile. Revoke
+  // actions immediately on missing evidence and accept only a verified row.
+  mutating func observeReceipt(_ result: JobState?) {
+    guard let result, result != .unknown else {
+      state = .unknown
+      misses += 1
+      detail = nil
+      reportedSheets = nil
+      return
+    }
+    state = result
+    misses = 0
+    if result == .completed { retry = nil }
+  }
   var status: String {
     (number > 0 ? "#\(number) · " : "") + (replacement ? tr("Replacement sheet") + " · " : "")
       + pass.label + " · " + state.label
@@ -366,6 +453,15 @@ struct QueueSnapshot {
   var conflicts = Set<UUID>()
   var recovered = [UUID: Int32]()
   var unavailable = Set<UUID>()
+  private(set) var verified = Set<UUID>()
+
+  // Only this row's device and unique title can authorize its numeric state.
+  func verifiedState(for job: TrackedJob) -> JobState? {
+    guard job.attemptID != nil, job.deviceID != nil, verified.contains(job.id),
+      !conflicts.contains(job.id), !unavailable.contains(job.id)
+    else { return nil }
+    return states[job.queue]?[recovered[job.id] ?? job.number]
+  }
 
   mutating func match(_ job: TrackedJob, titles: [Int32: String]) {
     guard let attempt = job.attemptID else { return }
@@ -377,8 +473,9 @@ struct QueueSnapshot {
           || found.first.map { $0 != job.number } == true))
     {
       conflicts.insert(job.id)
-    } else if job.number == 0, let number = found.first {
-      recovered[job.id] = number
+    } else if let number = found.first, number > 0 {
+      verified.insert(job.id)
+      if job.number == 0 { recovered[job.id] = number }
     }
   }
 }

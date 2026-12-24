@@ -315,6 +315,9 @@
 "Installed version" = "当前版本";
 "Check for Updates…" = "检查更新…";
 "View TankPrint %@ on GitHub" = "在 GitHub 查看 TankPrint %@";
+"Checking for updates…" = "正在检查更新…";
+"You’re offline. Reconnect and try again." = "当前未连接网络。请联网后重试。";
+"The update check timed out. Try again." = "检查更新超时，请重试。";
 "Up to date. Latest stable version: %@" = "已是最新版本。当前稳定版为 %@";
 "Could not check for updates. Try again later." = "无法检查更新，请稍后重试。";
 "Open GitHub Releases" = "打开 GitHub 发布页";
@@ -435,3 +438,29 @@
 "First side unusable · Isolate and start again" = "第一面不可用，隔离后重新补打";
 "Last verified position (0 if none)" = "最后核实的原位置（尚未出纸填 0）";
 "Print positions · %@" = "打印位置 · %@";
+
+/* Redacted diagnostics and restorable preset backups */
+"Preview diagnostic copy…" = "预览脱敏诊断副本…";
+"Preview experiment copy…" = "预览脱敏实验副本…";
+"Redacted diagnostics" = "脱敏诊断";
+"Yes" = "是";
+"No" = "否";
+"Color: %@" = "色彩：%@";
+"Duplex: %@" = "双面：%@";
+"Pages per side: %@" = "每面页数：%@";
+"Copies: %@" = "份数：%@";
+"Printer selected: %@" = "已选打印机：%@";
+"Printer state: %@" = "打印机状态：%@";
+"Diagnostic event counts (no timestamps or messages)" = "诊断事件计数（不含时间和消息内容）";
+"IPP validation unavailable on this platform." = "此平台不支持 IPP 验证。";
+"IPP client error" = "IPP 客户端错误";
+"IPP server error" = "IPP 服务端错误";
+"Review before sharing. Only the text below will be exported; it cannot restore settings. Names, addresses, paths and raw logs are excluded." = "请在分享前核对。只会导出下方文字，不能用来恢复设置。不含名称、地址、路径或原始日志。";
+"Share copy" = "分享副本";
+"Save copy…" = "保存副本…";
+"Export a restorable preset backup?" = "导出可恢复的预设备份？";
+"Export backup…" = "导出备份…";
+"Unlike a redacted diagnostic copy, this backup keeps preset names, printer or queue identifiers and exact settings for import. Share only with people you trust." = "此备份不同于脱敏诊断副本，会保留预设名称、打印机或队列标识和完整设置，以便导入恢复。请仅与信任的人分享。";
+"Raw queue details are for local use only, not part of the diagnostic copy." = "原始队列详情仅在本机查看，不包含在脱敏诊断副本中。";
+"Word could not provide a standard temporary folder." = "Word 未返回有效的标准临时目录。";
+"Word’s temporary folder could not be used. Check folder access in Word or use LibreOffice." = "无法使用 Word 的临时目录。请检查 Word 的文件夹访问权限，或改用 LibreOffice。";

@@ -42,6 +42,13 @@ struct AirPrintPaperMatch: Sendable {
   let summary: String
 }
 
+struct AirPrintHandoff: Sendable {
+  fileprivate let gate: BackDispatch
+  fileprivate let authorize: @Sendable () throws -> Void
+  func checkWaiting() throws { try gate.checkWaiting() }
+  func callAsFunction() throws { try authorize() }
+}
+
 protocol AirPrintDriver: Sendable {
   @MainActor func pickPrinter(current: URL?) async -> SavedAirPrintPrinter?
   @MainActor func presentSystemPrintSheet(
@@ -49,7 +56,8 @@ protocol AirPrintDriver: Sendable {
   ) async throws -> Bool
   func contact(url: URL, timeout: Double) -> AirPrintContactResult
   func printPDF(
-    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?
+    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?,
+    authorizeHandoff: AirPrintHandoff
   ) throws -> AirPrintPaperMatch?
 }
 
@@ -147,8 +155,8 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   private let cacheLock = NSLock()
   // Reuse the live UIPrinter instances returned by UIPrinterPickerController so
   // PrintKit keeps resolved Bonjour TXT records and IPPS session state.
-  private var cachedPrinters = [String: UIPrinter]()
-  private var lastVerifiedAt = [String: Date]()
+  @MainActor private var cachedPrinters = [String: UIPrinter]()
+  @MainActor private var lastVerifiedAt = [String: Date]()
   private var pickerActive = false
 
   func setPickerActive(_ active: Bool) {
@@ -161,31 +169,22 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
 
   @MainActor private func cachePrinter(_ printer: UIPrinter, verified: Bool = false) {
     let key = printer.url.absoluteString
-    cacheLock.withLock {
-      cachedPrinters[key] = printer
-      if verified { lastVerifiedAt[key] = Date() }
-    }
+    cachedPrinters[key] = printer
+    if verified { lastVerifiedAt[key] = Date() }
   }
 
   @MainActor private func resolvePrinter(for url: URL) -> (UIPrinter, Bool) {
-    if let cached = cacheLock.withLock({ cachedPrinters[url.absoluteString] }) {
+    if let cached = cachedPrinters[url.absoluteString] {
       return (cached, true)
     }
     return (UIPrinter(url: url), false)
   }
 
-  private func recentlyVerified(_ url: URL, within seconds: TimeInterval = 30) -> Bool {
-    guard let date = cacheLock.withLock({ lastVerifiedAt[url.absoluteString] }) else {
+  @MainActor private func recentlyVerified(_ url: URL, within seconds: TimeInterval = 30) -> Bool {
+    guard let date = lastVerifiedAt[url.absoluteString] else {
       return false
     }
     return Date().timeIntervalSince(date) < seconds
-  }
-
-  private static func redactedURL(_ url: URL) -> String {
-    let scheme = url.scheme ?? "?"
-    let host = url.host ?? "?"
-    let port = url.port.map { ":\($0)" } ?? ""
-    return "\(scheme)://\(host)\(port)\(url.path)"
   }
 
   @MainActor private func probe(_ printer: UIPrinter) -> AirPrintReply<Bool> {
@@ -197,7 +196,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   @MainActor
   func pickPrinter(current: URL?) async -> SavedAirPrintPrinter? {
     guard !isPickerActive else {
-      AppLog.info("AirPrint", "pickPrinter ignored: picker already active")
+      AppLog.shared.record(.pickerBusy)
       return nil
     }
     setPickerActive(true)
@@ -210,7 +209,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     guard let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first,
       let rootView = window.rootViewController?.view
     else {
-      AppLog.error("AirPrint", "pickPrinter failed: no active window/rootView")
+      AppLog.shared.record(.pickerNoWindow)
       return nil
     }
 
@@ -218,23 +217,25 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     let picker = UIPrinterPickerController(initiallySelectedPrinter: initial)
     let anchor = CGRect(x: rootView.bounds.midX, y: 80, width: 1, height: 1)
 
-    let choice = AirPrintReply<UIPrinter?>()
+    // Only the selected URL may leave the main actor. UIPrinter remains in
+    // its actor-isolated cache, including while the chooser is awaiting input.
+    let choice = AirPrintReply<URL?>()
     let presented = picker.present(from: anchor, in: rootView, animated: true) { controller, selected, _ in
-      choice.finish(.success(selected ? controller.selectedPrinter : nil))
+      Task { @MainActor in
+        guard selected, let printer = controller.selectedPrinter else {
+          choice.finish(.success(nil)); return
+        }
+        if choice.finish(.success(printer.url)) { self.cachePrinter(printer) }
+      }
     }
     guard presented else { return nil }
-    guard let selectedPrinter = try? await choice.value(seconds: 300) else {
+    guard let selectedURL = try? await choice.value(seconds: 300), !Task.isCancelled else {
       picker.dismiss(animated: true)
       return nil
     }
-    cachePrinter(selectedPrinter)
-    let start = Date()
+    let selectedPrinter = resolvePrinter(for: selectedURL).0
     let reachable = (try? await probe(selectedPrinter).value(seconds: 30)) == true
-    let ms = Int(Date().timeIntervalSince(start) * 1000)
-    AppLog.info(
-      "AirPrint",
-      "pick contact url=\(Self.redactedURL(selectedPrinter.url)) reachable=\(reachable) supportsDuplex=\(selectedPrinter.supportsDuplex) model=\(selectedPrinter.makeAndModel ?? "-") elapsedMs=\(ms)"
-    )
+    AppLog.shared.record(reachable ? .probeReached : .probeUnreachable)
     guard reachable else { return nil }
     cachePrinter(selectedPrinter, verified: true)
 
@@ -251,13 +252,13 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     let unavailable = AirPrintContactResult(
       reachable: false, name: nil, makeAndModel: nil, supportsDuplex: false)
     if Thread.isMainThread {
-      AppLog.error("AirPrint", "contact skipped: called on main thread")
+      AppLog.shared.record(.contactOnMainThread)
       return unavailable
     }
     // Serialize contactPrinter calls so HP/embedded IPPS servers and PrintKit
     // are never hammered with overlapping handshakes.
     guard !isPickerActive else {
-      AppLog.info("AirPrint", "contact skipped: picker is currently active")
+      AppLog.shared.record(.contactDuringPicker)
       return unavailable
     }
     contactLock.lock()
@@ -267,7 +268,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     DispatchQueue.main.async {
       guard reply.begin() else { return }
       let (printer, cached) = self.resolvePrinter(for: url)
-      let complete: (Bool) -> Void = { available in
+      let complete: @MainActor @Sendable (Bool) -> Void = { available in
         guard available else {
           reply.finish(.success(unavailable))
           return
@@ -279,7 +280,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
         }
       }
       if cached && self.recentlyVerified(url, within: 120) { complete(true) }
-      else { printer.contactPrinter(complete) }
+      else { printer.contactPrinter { available in Task { @MainActor in complete(available) } } }
     }
     return (try? reply.wait(seconds: min(timeout, 30))) ?? unavailable
   }
@@ -313,18 +314,25 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   }
 
   private static func smallPDF(_ packet: AirPrintPacket) -> Data? {
-    guard let size = try? PrintSpace.size(packet.url), size <= 128 * 1024 * 1024 else { return nil }
-    return try? Data(contentsOf: packet.url)
+    guard let size = try? PrintSpace.size(packet.url), size <= 4 * 1024 * 1024 else { return nil }
+    // The file URL is the normal path for larger payloads. Do not make a
+    // second heap-sized copy merely to ask UIKit whether the PDF is printable.
+    return try? Data(contentsOf: packet.url, options: .alwaysMapped)
   }
 
   func printPDF(
-    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?
+    to url: URL, packet: AirPrintPacket, request: Submission, attempt: UUID?,
+    authorizeHandoff: AirPrintHandoff
   ) throws -> AirPrintPaperMatch? {
     guard !Thread.isMainThread else { throw SubmissionBlock.unavailable }
-    spoolLock.lock()
+    // Do not strand a canceled preparation behind another printer callback.
+    while !spoolLock.lock(before: Date(timeIntervalSinceNow: 0.05)) { try authorizeHandoff.checkWaiting() }
     defer { spoolLock.unlock() }
+    try authorizeHandoff.checkWaiting()
     let data = Self.smallPDF(packet)
     let reply = AirPrintReply<AirPrintPaperMatch?>()
+    let observer = authorizeHandoff.gate.observeCancellation { reply.finish(.failure(SubmissionBlock.canceled)) }
+    defer { authorizeHandoff.gate.forgetObserver(observer) }
     let session = PrintSession()
     DispatchQueue.main.async {
       guard reply.pending else { return }
@@ -339,7 +347,12 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
         }
         let controller = UIPrintInteractionController.shared
         // Expiry during PDF validation must not start a late job.
-        guard reply.begin() else { session.end(); return }
+        guard try reply.begin(authorizedBy: {
+          guard printer.url.absoluteString == request.queue, let expected = request.identity,
+            Printer.fingerprint(uuid: "", uri: printer.url.absoluteString, model: printer.makeAndModel ?? "") == expected
+          else { throw SubmissionBlock.replaced }
+          try authorizeHandoff()
+        }) else { session.end(); return }
         let started = controller.print(to: printer) { [packet] _, completed, error in
           defer { withExtendedLifetime(packet) {} }
           if let error { reply.finish(.failure(error)) }
@@ -350,7 +363,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
           }
         }
         if !started { reply.finish(.failure(SubmissionBlock.unavailable)) }
-        AppLog.info("AirPrint", "started=\(started) pages=\(packet.pages)")
+        AppLog.shared.record(started ? .printStarted : .printNotStarted)
       } catch { reply.finish(.failure(error)) }
     }
     defer { DispatchQueue.main.async { session.end() } }
@@ -360,7 +373,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   @MainActor func presentSystemPrintSheet(
     packet: AirPrintPacket, request: Submission, attempt: UUID?
   ) async throws -> Bool {
-    let data = await Task.detached { Self.smallPDF(packet) }.value
+    let data = try await BackgroundPreparation.run { Self.smallPDF(packet) }
     guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
       .first(where: { $0.activationState == .foregroundActive }),
       let root = scene.windows.first(where: \.isKeyWindow)?.rootViewController?.view
@@ -373,6 +386,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
       if controller.delegate === delegate { controller.delegate = nil }
       withExtendedLifetime(packet) {}
     }
+    try Task.checkCancellation()
     _ = reply.begin()
     let presented = controller.present(from: anchor, in: root, animated: true) { _, done, error in
       if let error { reply.finish(.failure(error)) }
@@ -387,7 +401,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   }
 }
 
-private final class PrintSession: @unchecked Sendable {
+private final class PrintSession: Sendable {
   @MainActor var background: UIBackgroundTaskIdentifier = .invalid
   @MainActor var delegate: PaperChoosingDelegate?
 
@@ -429,10 +443,7 @@ private final class PaperChoosingDelegate: NSObject, UIPrintInteractionControlle
     let rect = best.printableRect
     let leftMM = Int(round(rect.minX * 25.4 / 72.0))
     let topMM = Int(round(rect.minY * 25.4 / 72.0))
-    AppLog.info(
-      "AirPrint",
-      "choosePaper candidates=\(paperList.count) picked=\(widthMM)x\(heightMM)mm target=\(Int(round(targetSize.width * 25.4 / 72.0)))x\(Int(round(targetSize.height * 25.4 / 72.0)))mm"
-    )
+    AppLog.shared.record(.paperChosen)
     matched = AirPrintPaperMatch(
       paperSize: best.paperSize,
       printableRect: rect,
@@ -447,25 +458,25 @@ private final class PaperChoosingDelegate: NSObject, UIPrintInteractionControlle
   func printInteractionControllerWillPresentPrinterOptions(
     _ printInteractionController: UIPrintInteractionController
   ) {
-    AppLog.info("AirPrint", "delegate willPresentPrinterOptions")
+    AppLog.shared.record(.optionsPresented)
   }
 
   func printInteractionControllerDidDismissPrinterOptions(
     _ printInteractionController: UIPrintInteractionController
   ) {
-    AppLog.info("AirPrint", "delegate didDismissPrinterOptions")
+    AppLog.shared.record(.optionsDismissed)
   }
 
   func printInteractionControllerWillStartJob(
     _ printInteractionController: UIPrintInteractionController
   ) {
-    AppLog.info("AirPrint", "delegate willStartJob")
+    AppLog.shared.record(.jobStarted)
   }
 
   func printInteractionControllerDidFinishJob(
     _ printInteractionController: UIPrintInteractionController
   ) {
-    AppLog.info("AirPrint", "delegate didFinishJob")
+    AppLog.shared.record(.jobFinished)
   }
 }
 
@@ -478,10 +489,15 @@ final class AirPrintBackend: @unchecked Sendable {
   private let defaults: UserDefaults
   let ledger: AirPrintLedger
   let driver: any AirPrintDriver
+  private let packetPreparation: AirPrintPacket.DirectPreparation
+  private let packetSpace: PrintSpace
   private var storedPrinter: SavedAirPrintPrinter?
   private var storedOffline = false
 
-  init(defaults: UserDefaults, driver: any AirPrintDriver) {
+  init(defaults: UserDefaults, driver: any AirPrintDriver, space: PrintSpace = PrintSpace(),
+    packetPreparation: AirPrintPacket.DirectPreparation = .init()) {
+    self.packetPreparation = packetPreparation
+    self.packetSpace = space
     self.defaults = defaults
     self.ledger = AirPrintLedger(defaults: defaults)
     self.driver = driver
@@ -610,8 +626,8 @@ final class AirPrintBackend: @unchecked Sendable {
         return (.ready, Self.capabilities(supportsDuplex: result.supportsDuplex))
       },
       spool: { _, _, _ in throw SubmissionBlock.changed },
-      spoolRequest: { request, file, attempt in
-        try backend.performSpool(request: request, file: file, attempt: attempt)
+      spoolRequest: { request, file, owner, gate in
+        try backend.performSpool(request: request, file: file, owner: owner, gate: gate)
       }
     )
 
@@ -626,11 +642,7 @@ final class AirPrintBackend: @unchecked Sendable {
           "AirPrint 不提供后台队列查询，请肉眼确认出纸。",
           "AirPrint does not expose remote queue counts. Confirm physical output visually.")
       },
-      ink: { _, _ in
-        ui(
-          "AirPrint 不支持 IPP Validate-Job 探测。",
-          "AirPrint does not support IPP Validate-Job probes.")
-      }
+      ink: { _, _ in .unsupportedProbe }
     )
 
     return QueueService(
@@ -646,28 +658,63 @@ final class AirPrintBackend: @unchecked Sendable {
     )
   }
 
-  private func performSpool(request: Submission, file: URL, attempt: UUID?) throws -> Int32 {
+  // Caller holds the backend lock. No I/O or UIKit call is made while holding it.
+  private func checkedDestination(_ request: Submission) throws -> URL {
+    guard let saved = storedPrinter, saved.urlString == request.queue, let url = saved.url,
+      let identity = request.identity, saved.asPrinter(reportedOffline: storedOffline).identity == identity
+    else { throw SubmissionBlock.replaced }
+    guard !storedOffline else { throw SubmissionBlock.unavailable }
+    return url
+  }
+
+  private func performSpool(request: Submission, file: URL, owner: PrintFiles, gate: BackDispatch) throws -> Int32 {
     let queue = request.queue
-    guard let saved = savedPrinter, saved.urlString == queue, let url = saved.url else {
-      AppLog.error("AirPrint", "performSpool blocked: printer identity/URL replaced")
-      throw SubmissionBlock.replaced
-    }
-    if isOffline {
-      AppLog.error("AirPrint", "performSpool blocked: printer marked offline by inspect")
-      throw SubmissionBlock.unavailable
+    try gate.checkWaiting()
+    let url: URL
+    do { url = try lock.withLock { try self.checkedDestination(request) } }
+    catch let block as SubmissionBlock {
+      if block == .replaced { AppLog.shared.record(.identityMismatch) }
+      if block == .unavailable { AppLog.shared.record(.printerOffline) }
+      throw block
     }
     let packet: AirPrintPacket
     do {
-      packet = try AirPrintPacket(source: file, request: request)
+      packet = try AirPrintPacket(source: file, request: request, owner: owner, space: packetSpace,
+        makeFiles: packetPreparation.makeFiles, didWrite: packetPreparation.didWrite,
+        checkWaiting: { try gate.checkWaiting() })
+    } catch let block as SubmissionBlock {
+      throw block
+    } catch is CancellationError {
+      throw SubmissionBlock.canceled
     } catch {
-      // No hand-off to PrintKit yet. Do not create an ambiguous intent.
-      throw SubmissionBlock.changed
+      // No hand-off to PrintKit. Preserve an actionable storage/error reason
+      // and clear the durable send intent rather than recording a lost receipt.
+      throw SubmissionBlock.preparation(error.localizedDescription)
     }
-    let match = try driver.printPDF(
-      to: url, packet: packet, request: request, attempt: attempt)
+    try gate.checkWaiting()
+    // Refuse before even entering the driver when the long transform raced a
+    // device switch. Repeat under the lock immediately before controller.print.
+    _ = try lock.withLock { try self.checkedDestination(request) }
+    let match: AirPrintPaperMatch?
+    do {
+      let authorization = AirPrintHandoff(gate: gate) {
+        try self.lock.withLock {
+          _ = try self.checkedDestination(request)
+          guard gate.begin() else { throw SubmissionBlock.canceled }
+        }
+      }
+      match = try driver.printPDF(to: url, packet: packet, request: request, attempt: gate.attempt,
+        authorizeHandoff: authorization)
+      guard gate.hasBegun else { throw SubmissionBlock.canceled }
+    } catch let block as SubmissionBlock { throw block }
+    catch {
+      if !gate.hasBegun { throw SubmissionBlock.preparation(error.localizedDescription) }
+      throw error // actual handoff, missing receipt: do not invite a blind retry
+    }
     if let match {
       lock.withLock {
-        if var current = storedPrinter, current.urlString == queue {
+        if var current = storedPrinter, current.urlString == queue,
+          current.asPrinter(reportedOffline: storedOffline).identity == request.identity {
           current.matchedPaperSummary = match.summary
           storedPrinter = current
           if let data = try? JSONEncoder().encode(current) {

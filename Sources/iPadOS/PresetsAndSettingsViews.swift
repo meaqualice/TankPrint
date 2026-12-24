@@ -4,6 +4,7 @@ struct PresetsView: View {
   @ObservedObject var model: iPadModel
   @State private var showNewPreset = false
   @State private var editingPreset: Preset?
+  @State private var showBackupWarning = false
 
   var body: some View {
     NavigationStack {
@@ -89,7 +90,7 @@ struct PresetsView: View {
               Label(ui("导入 JSON 预设", "Import JSON Presets"), systemImage: "square.and.arrow.down")
             }
             Button {
-              model.preparePresetExport()
+              showBackupWarning = true
             } label: {
               Label(ui("导出 JSON 预设", "Export JSON Presets"), systemImage: "square.and.arrow.up")
             }
@@ -103,6 +104,7 @@ struct PresetsView: View {
           }
         }
       }
+      .presetBackupWarning(isPresented: $showBackupWarning) { model.preparePresetExport() }
       .sheet(isPresented: $showNewPreset) {
         PresetEditorSheet(
           model: model,
@@ -228,11 +230,8 @@ struct SettingsView: View {
         }
 
         Section(ui("诊断日志", "Diagnostics")) {
-          Button {
-            model.prepareDiagnosticLogExport()
-          } label: {
-            Label(ui("导出诊断日志", "Export Diagnostic Log"), systemImage: "doc.plaintext")
-          }
+          DiagnosticPreviewButton(label: tr("Preview diagnostic copy…"), filename: "TankPrint-Diagnostics.txt",
+                                  snapshot: model.diagnosticCopy)
           Button(role: .destructive) {
             model.clearDiagnosticLog()
           } label: {

@@ -7,9 +7,9 @@ struct PrintReviewSheet: View {
   let snapshot: ReviewSnapshot
   @Environment(\.dismiss) private var dismiss
   @State private var showOrder = false
+  @State private var preflight: Preflight?
 
   var body: some View {
-    let preflight = snapshot.airPrintCheck()
     let plan = snapshot.plan
     let o = plan.options
     NavigationStack {
@@ -85,7 +85,10 @@ struct PrintReviewSheet: View {
           .foregroundStyle(.secondary)
         }
 
-        if !preflight.errors.isEmpty {
+        if preflight == nil {
+          ProgressView(ui("正在检查文件与设置…", "Checking files and settings…"))
+        }
+        if let preflight, !preflight.errors.isEmpty {
           Section(ui("无法提交的原因", "Blocking Issues")) {
             ForEach(preflight.errors, id: \.self) { message in
               Label(message, systemImage: "xmark.octagon.fill")
@@ -95,7 +98,7 @@ struct PrintReviewSheet: View {
           }
         }
 
-        if !preflight.warnings.isEmpty {
+        if let preflight, !preflight.warnings.isEmpty {
           Section(ui("提醒", "Warnings")) {
             ForEach(preflight.warnings, id: \.self) { message in
               Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -105,7 +108,7 @@ struct PrintReviewSheet: View {
           }
         }
 
-        if !preflight.files.isEmpty {
+        if let preflight, !preflight.files.isEmpty {
           Section(ui("包含文件与页码", "Files & Pages")) {
             ForEach(preflight.files, id: \.self) { item in
               Text(item).font(.footnote)
@@ -133,7 +136,7 @@ struct PrintReviewSheet: View {
               systemImage: "printer.badge.fill"
             )
           }
-          .disabled(plan.twoPass || !preflight.errors.isEmpty || model.busy)
+          .disabled(plan.twoPass || preflight?.errors.isEmpty != true || snapshot.inputs != model.reviewInputs || model.busy)
           Text(plan.twoPass
             ? ui("两趟任务请使用右上角直连提交，以锁定打印机并保存恢复记录。",
               "Use direct submission for two passes to lock the printer and save recovery.")
@@ -157,9 +160,23 @@ struct PrintReviewSheet: View {
             Text(ui("提交至 AirPrint", "Send to AirPrint"))
               .fontWeight(.semibold)
           }
-          .disabled(!preflight.errors.isEmpty || model.busy)
+          .disabled(preflight?.errors.isEmpty != true || snapshot.inputs != model.reviewInputs || model.busy)
         }
       }
+    }
+    .task(id: model.reviewInputs) {
+      preflight = nil
+      guard model.reviewInputs == snapshot.inputs else {
+        preflight = Preflight(failure: SubmissionBlock.changed.localizedDescription)
+        return
+      }
+      do {
+        let result = try await snapshot.airPrintPreflight()
+        try Task.checkCancellation()
+        guard model.reviewInputs == snapshot.inputs else { return }
+        preflight = result
+      } catch is CancellationError {
+      } catch { if !Task.isCancelled { preflight = Preflight(failure: error.localizedDescription) } }
     }
   }
 }

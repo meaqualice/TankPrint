@@ -211,25 +211,54 @@ struct Preset: Codable, Identifiable, Equatable {
   ]
 }
 
-struct ExternalSource {
+struct ExternalSource: Sendable {
   let url: URL
-  let verify: () throws -> Void
-  let payload: Any
+  let verify: @Sendable () throws -> Void
+  let payload: any Sendable
 }
 
-struct Source: Identifiable {
+// PDFKit objects aren't Sendable. Each owner takes exclusive possession on creation;
+// every call into its document (including page lookup and thumbnail encoding)
+// is synchronous under the same lock. No PDFDocument/PDFPage is returned.
+private final class SourcePDF: @unchecked Sendable {
+  private let lock = NSLock()
+  private let pdf: PDFDocument
+  let pageCount: Int
+  init(_ document: sending PDFDocument) {
+    pdf = document
+    pageCount = document.pageCount
+  }
+  fileprivate func read<T: Sendable>(_ body: (PDFDocument) throws -> T) rethrows -> T {
+    try lock.withLock { try body(pdf) }
+  }
+}
+
+struct Source: Identifiable, Sendable {
   let id = UUID()
   let name: String
-  let document: PDFDocument
+  private let content: SourcePDF
   var external: ExternalSource? = nil
   private var original: (URL, Data)?
   var originalURL: URL? { external?.url ?? original?.0 }
-  let drawLock = NSLock()
+  var pageCount: Int { content.pageCount }
+  func pdfData() -> Data? { content.read { $0.dataRepresentation() } }
+  func thumbnailData(page: Int, size: CGSize) -> Data? {
+    content.read { document in
+      guard let image = document.page(at: page)?.thumbnail(of: size, for: .cropBox) else { return nil }
+      #if os(macOS)
+        return image.tiffRepresentation
+      #else
+        return image.pngData()
+      #endif
+    }
+  }
+  fileprivate func withPDF<T: Sendable>(_ body: (PDFDocument) throws -> T) rethrows -> T {
+    try content.read(body)
+  }
   func verifyOriginal() throws {
     if let external { try external.verify() }
     if let (url, digest) = original {
-      let current = try Data(contentsOf: url, options: .mappedIfSafe)
-      guard Data(SHA256.hash(data: current)) == digest else {
+      guard try Self.fileDigest(url) == digest else {
         throw Problem(
           tr(
             "“%@” has changed. Remove the old copy and import the file again before printing.", name
@@ -237,25 +266,63 @@ struct Source: Identifiable {
       }
     }
   }
-  init(url: URL) throws {
+  private static func fileDigest(_ url: URL, checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> Data {
+    let input = try FileHandle(forReadingFrom: url)
+    defer { try? input.close() }
+    var state = SHA256()
+    while true {
+      try checkCancellation()
+      let eof = try autoreleasepool {
+        let chunk = try input.read(upToCount: 512 * 1024) ?? Data()
+        if chunk.isEmpty { return true }
+        state.update(data: chunk)
+        return false
+      }
+      if eof { return Data(state.finalize()) }
+    }
+  }
+  init(url: URL, privateCopy: Bool = false,
+    checkCancellation: () throws -> Void = { try Task.checkCancellation() },
+    requireImageCapacity: (URL, Int) throws -> Void = { folder, bytes in
+      let (required, overflow) = bytes.addingReportingOverflow(16 * 1024 * 1024)
+      guard !overflow else { throw Problem(tr("Print data is too large to estimate safely.")) }
+      guard let available = try Platform.availableDiskCapacity(at: folder) else { throw Problem(tr("Cannot determine free space for printing.")) }
+      if available < required {
+        throw Problem(tr("Low disk space. Free space and try again."))
+      }
+    }) throws {
     name = url.lastPathComponent
-    let data = try Data(contentsOf: url)
-    original = (url, Data(SHA256.hash(data: data)))
+    // User-owned macOS inputs remain independent snapshots. An iPad import is
+    // already an app-owned immutable copy: keep large PDFs file-backed.
+    let data = try Data(contentsOf: url, options: privateCopy ? .alwaysMapped : [])
+    original = (url, privateCopy ? try Self.fileDigest(url, checkCancellation: checkCancellation) : Data(SHA256.hash(data: data)))
     if url.pathExtension.lowercased() == "pdf"
       || data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil,
-      let pdf = PDFDocument(data: data), pdf.pageCount > 0, !pdf.isLocked, pdf.allowsPrinting
+      let pdf = privateCopy ? PDFDocument(url: url) : PDFDocument(data: data),
+      pdf.pageCount > 0, !pdf.isLocked, pdf.allowsPrinting
     {
-      document = pdf
+      content = SourcePDF(pdf)
+    } else if privateCopy, url.pathExtension.lowercased() != "pdf",
+      let pdf = try Platform.privateJPEGDocument(url: url, data: data, checkCancellation: checkCancellation,
+        requireCapacity: requireImageCapacity)
+    {
+      content = SourcePDF(pdf)
+    } else if privateCopy, url.pathExtension.lowercased() != "pdf",
+      let pdf = try Platform.privatePNGDocument(url: url, checkCancellation: checkCancellation,
+        requireCapacity: requireImageCapacity)
+    {
+      content = SourcePDF(pdf)
     } else if url.pathExtension.lowercased() != "pdf", let p = Platform.imagePDFPage(from: data) {
-      document = PDFDocument()
-      document.insert(p, at: 0)
+      let pdf = PDFDocument()
+      pdf.insert(p, at: 0)
+      content = SourcePDF(pdf)
     } else {
       throw Problem(
         tr("Cannot print “%@”. Check whether it is encrypted, restricted or damaged.", name))
     }
   }
-  init(_ pdf: PDFDocument, name: String = tr("Sample.pdf")) {
-    document = pdf
+  init(_ pdf: sending PDFDocument, name: String = tr("Sample.pdf")) {
+    content = SourcePDF(pdf)
     self.name = name
   }
 }
@@ -395,20 +462,20 @@ enum Renderer {
     }
   }
   static func mayClip(_ doc: Source, _ face: Face, _ o: Options) -> Bool {
-    doc.drawLock.lock()
-    defer { doc.drawLock.unlock() }
-    for (i, r) in zip(face.cells, o.slots) {
-      guard let i else { continue }
-      guard let page = doc.document.page(at: i) else { return true }
-      let crop = page.bounds(for: .cropBox)
-      var w = crop.width
-      var h = crop.height
-      if page.rotation % 180 != 0 { swap(&w, &h) }
-      if o.up > 1 && (r.width > r.height) != (w > h) { swap(&w, &h) }
-      if o.fit == 1 && o.up == 1 && (w > r.width + 0.1 || h > r.height + 0.1) { return true }
-      if o.fit == 2 && abs(w * r.height - h * r.width) > 0.1 * max(w, h) { return true }
+    doc.withPDF { pdf in
+      for (i, r) in zip(face.cells, o.slots) {
+        guard let i else { continue }
+        guard let page = pdf.page(at: i) else { return true }
+        let crop = page.bounds(for: .cropBox)
+        var w = crop.width
+        var h = crop.height
+        if page.rotation % 180 != 0 { swap(&w, &h) }
+        if o.up > 1 && (r.width > r.height) != (w > h) { swap(&w, &h) }
+        if o.fit == 1 && o.up == 1 && (w > r.width + 0.1 || h > r.height + 0.1) { return true }
+        if o.fit == 2 && abs(w * r.height - h * r.width) > 0.1 * max(w, h) { return true }
+      }
+      return false
     }
-    return false
   }
 
   static func draw(_ c: CGContext, _ docs: [Source], _ face: Face, _ o: Options) throws {
@@ -423,34 +490,34 @@ enum Renderer {
       c.rotate(by: .pi)
     }
     let source = docs[face.doc]
-    source.drawLock.lock()
-    defer { source.drawLock.unlock() }
-    for (index, r) in zip(face.cells, o.slots) {
-      guard let index else { continue }
-      guard let p = docs[face.doc].document.page(at: index) else {
-        throw Problem(tr("Could not read page %@.", index + 1))
-      }
-      // PDFPage.draw handles the crop offset and rotation. Center its displayed extent once.
-      let crop = p.bounds(for: .cropBox)
-      let rotated = p.rotation % 180 != 0
-      let b = CGRect(
-        origin: .zero, size: rotated ? CGSize(width: crop.height, height: crop.width) : crop.size)
-      guard b.width > 0, b.height > 0 else { throw Problem(tr("Invalid source page size.")) }
-      let turn = o.up > 1 && (r.width > r.height) != (b.width > b.height)
-      let sx = (turn ? r.height : r.width) / b.width
-      let sy = (turn ? r.width : r.height) / b.height
-      let k = o.fit == 2 ? max(sx, sy) : (o.fit == 1 && o.up == 1 ? 1 : min(sx, sy))
-      c.saveGState()
-      c.clip(to: r)
-      c.translateBy(x: r.midX, y: r.midY)
-      if turn { c.rotate(by: .pi / 2) }
-      c.scaleBy(x: k, y: k)
-      c.translateBy(x: -b.midX, y: -b.midY)
-      p.draw(with: .cropBox, to: c)
-      c.restoreGState()
-      if o.layout.border {
-        c.setStrokeColor(gray: 0, alpha: 1)
-        c.stroke(r.insetBy(dx: 0.25, dy: 0.25), width: 0.5)
+    try source.withPDF { pdf in
+      for (index, r) in zip(face.cells, o.slots) {
+        guard let index else { continue }
+        guard let p = pdf.page(at: index) else {
+          throw Problem(tr("Could not read page %@.", index + 1))
+        }
+        // PDFPage.draw handles the crop offset and rotation. Center its displayed extent once.
+        let crop = p.bounds(for: .cropBox)
+        let rotated = p.rotation % 180 != 0
+        let b = CGRect(
+          origin: .zero, size: rotated ? CGSize(width: crop.height, height: crop.width) : crop.size)
+        guard b.width > 0, b.height > 0 else { throw Problem(tr("Invalid source page size.")) }
+        let turn = o.up > 1 && (r.width > r.height) != (b.width > b.height)
+        let sx = (turn ? r.height : r.width) / b.width
+        let sy = (turn ? r.width : r.height) / b.height
+        let k = o.fit == 2 ? max(sx, sy) : (o.fit == 1 && o.up == 1 ? 1 : min(sx, sy))
+        c.saveGState()
+        c.clip(to: r)
+        c.translateBy(x: r.midX, y: r.midY)
+        if turn { c.rotate(by: .pi / 2) }
+        c.scaleBy(x: k, y: k)
+        c.translateBy(x: -b.midX, y: -b.midY)
+        p.draw(with: .cropBox, to: c)
+        c.restoreGState()
+        if o.layout.border {
+          c.setStrokeColor(gray: 0, alpha: 1)
+          c.stroke(r.insetBy(dx: 0.25, dy: 0.25), width: 0.5)
+        }
       }
     }
   }
@@ -502,7 +569,7 @@ struct PDFExport {
 
   // A timed-out worker may finish rendering, but only the waiting caller can
   // commit the staged file. Dropping it cleans up without touching the target.
-  final class Staged {
+  final class Staged: Sendable {
     let destination: URL
     let temporary: URL
     init(_ destination: URL) {

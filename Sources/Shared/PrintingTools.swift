@@ -1,6 +1,6 @@
 import PDFKit
 
-struct PreviewRequest: Hashable {
+struct PreviewRequest: Hashable, Sendable {
   struct Key: Hashable {
     let document: UUID
     let cells: [Int?]
@@ -70,7 +70,7 @@ struct FeedProfile: Codable, Equatable {
   var rotateSecond = false
 }
 
-struct ReviewInputs: Equatable {
+struct ReviewInputs: Equatable, Sendable {
   let job: Submission
   let documents: [UUID]
   let counts: [Int]
@@ -114,11 +114,11 @@ extension DuplexPlanner {
       && reverseFirst == (job.feedProfile?.reverseFirst ?? false)
       && rotateSecond == (job.feedProfile?.rotateSecond ?? false)
       && layout.documents == sources.map(\.id)
-      && layout.counts == sources.map { $0.document.pageCount }
+      && layout.counts == sources.map { $0.pageCount }
   }
 }
 
-struct ReviewSnapshot {
+struct ReviewSnapshot: Sendable {
   let inputs: ReviewInputs
   let docs: [Source]
   let plan: DuplexPlanner
@@ -147,21 +147,21 @@ struct ReviewSnapshot {
     return (step.id.copy + index / stream.count, step, preview)
   }
 
-  func check() -> Preflight {
+  func check(cancelled: () -> Bool = { false }) -> Preflight {
     Preflight(
       plan: plan, docs: docs, job: inputs.job, printer: inputs.printer,
-      state: inputs.state, adjustment: inputs.adjustment, rangeError: inputs.rangeError)
+      state: inputs.state, adjustment: inputs.adjustment, rangeError: inputs.rangeError, cancelled: cancelled)
   }
 }
 
-struct Preflight {
+struct Preflight: Sendable {
   init(failure: String) { errors = [failure] }
   var errors = [String]()
   var warnings = [String]()
   var files = [String]()
   init(
     plan: DuplexPlanner, docs: [Source], job: Submission, printer: Printer?, state: DeviceState,
-    adjustment: String, rangeError: String?
+    adjustment: String, rangeError: String?, cancelled: () -> Bool = { false }
   ) {
     guard plan.matches(job, docs) else {
       errors.append(tr("The print plan changed. Review it again before printing."))
@@ -214,11 +214,12 @@ struct Preflight {
       warnings.append(tr("Check DOCX comments, revisions and page breaks in the preview."))
     }
     for id in selected.keys.sorted() {
+      if cancelled() { errors.append(CancellationError().localizedDescription); return }
       guard let group = selected[id] else { continue }
       let doc = docs[id]
       files.append(doc.name + " · " + PageRanges.label(group.flatMap { $0.pages }))
       do { try doc.verifyOriginal() } catch { errors.append(error.localizedDescription) }
-      if options.fit != 0 && group.contains(where: { Renderer.mayClip(doc, $0, options) }) {
+      if options.fit != 0 && group.contains(where: { !cancelled() && Renderer.mayClip(doc, $0, options) }) {
         warnings.append(tr("Scaling may crop content in “%@”.", doc.name))
       }
     }
@@ -329,38 +330,5 @@ enum TestCharts {
       throw Problem(tr("Could not create the sample."))
     }
     return Source(pdf, name: calibration ? "TankPrint-Feed.pdf" : "TankPrint-Grayscale.pdf")
-  }
-}
-
-enum InkExperiment {
-  static func report(_ printer: Printer, _ request: Submission, validate: (Int32, Bool) -> String)
-    -> String
-  {
-    let unknown = tr("Unknown")
-    var lines = [
-      "TankPrint · \(Date().ISO8601Format())", printer.title, request.queue,
-      tr("Current application settings"), request.arguments.joined(separator: " "),
-      tr("Advertised modes"), request.profile?.colors.joined(separator: ", ") ?? unknown,
-      request.profile?.resolutions.joined(separator: ", ") ?? unknown,
-      tr("Independent IPP checks without document data"),
-    ]
-    for mode: Int32 in 1...3 {
-      var fields = ["ipp-attribute-fidelity=true"]
-      if mode & 1 != 0 { fields.append("print-color-mode=monochrome") }
-      if mode & 2 != 0 { fields.append("printer-resolution=1200dpi") }
-      let local = validate(mode, false)
-      let direct = printer.network ? validate(mode, true) : unknown
-      lines += [
-        "", fields.joined(separator: " "), "CUPS Validate-Job · " + local,
-        "IPP Validate-Job · " + direct,
-      ]
-    }
-    lines += ["", tr("Validation does not confirm forwarding, ink use or physical resolution.")]
-    for field in [
-      tr("CUPS forwarding"), tr("Device receipt"), tr("Black ink only"), tr("Physical 1200 dpi"),
-    ] {
-      lines.append(field + " · " + unknown)
-    }
-    return lines.joined(separator: "\n")
   }
 }

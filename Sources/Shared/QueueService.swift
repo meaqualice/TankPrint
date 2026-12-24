@@ -5,21 +5,26 @@ import Foundation
 // retain Submission's fresh capability check and final cancellation gate.
 struct QueueService {
   let transport: PrintTransport
+  let tagsSinglePass: Bool
   let diagnostics: QueueDiagnostics
-  let readJobs: ([TrackedJob]) -> QueueSnapshot
-  let sendFile: (Submission, URL, BackDispatch?) throws -> Int32
+  let readJobs: @Sendable ([TrackedJob]) -> QueueSnapshot
+  let sendFile: (Submission, URL, PrintFiles, BackDispatch?) throws -> Int32
   let controlJob: (JobAction, TrackedJob) throws -> Void
 
   init(
     diagnostics: QueueDiagnostics,
-    readJobs: @escaping ([TrackedJob]) -> QueueSnapshot,
+    readJobs: @escaping @Sendable ([TrackedJob]) -> QueueSnapshot,
     send: ((Submission, URL) throws -> Int32)? = nil,
     transport: PrintTransport,
     control: @escaping (JobAction, TrackedJob) throws -> Void
   ) {
     self.diagnostics = diagnostics
     // Never accept status from a replacement queue as proof of completion.
-    self.readJobs = { jobs in
+    // Native CUPS exposes a named-attempt sender. AirPrint uses a separate
+    // ledger; a generic injected sender cannot attest a scheduler job name.
+    let tagsSinglePass = send == nil && transport.spoolAttempt != nil && transport.spoolRequest == nil
+    self.tagsSinglePass = tagsSinglePass
+    let guardedRead: @Sendable ([TrackedJob]) -> QueueSnapshot = { jobs in
       let tracked = jobs.filter { $0.deviceID != nil }
       guard !tracked.isEmpty else { return readJobs(jobs) }
       let before = transport.list()
@@ -38,16 +43,21 @@ struct QueueService {
       }
       return result
     }
+    self.readJobs = guardedRead
     self.transport = transport
-    self.sendFile = { job, file, gate in
+    self.sendFile = { job, file, owner, gate in
       if let send {
         guard gate?.begin() != false else { throw SubmissionBlock.canceled }
         return try send(job, file)
       }
-      return try job.send(file, via: transport, gate: gate)
+      return try job.send(file, via: transport, gate: gate, owner: owner)
     }
     self.controlJob = { action, job in
-      if let original = job.deviceID,
+      if tagsSinglePass && job.taskID == nil {
+        guard job.number > 0, job.attemptID != nil, job.deviceID != nil,
+          guardedRead([job]).verifiedState(for: job)?.actions.contains(action) == true
+        else { throw Problem(tr("Refresh the queue and check the job status.")) }
+      } else if let original = job.deviceID,
         transport.list().first(where: { $0.id == job.queue })?.identity != original
       {
         throw SubmissionBlock.replaced
@@ -60,7 +70,7 @@ struct QueueService {
 struct QueueDiagnostics: Sendable {
   let options: @Sendable (String, BlockOperation) throws -> String
   let pending: @Sendable (String, BlockOperation) throws -> String
-  let ink: @Sendable (Printer, Submission) -> String
+  let ink: @Sendable (Printer, Submission) -> DiagnosticCopy
 }
 
 // Queue selection, stale-read rejection and capability revisions are per window.
@@ -74,7 +84,12 @@ struct QueueDiagnostics: Sendable {
     self.defaults = defaults
     queue = initialQueue ?? defaults.string(forKey: "printQueue") ?? ""
   }
-  private(set) var printerRevision = 0
+  let inkReport = ReadReport<DiagnosticCopy>()
+  // Invalidate even an in-flight experiment synchronously: A → B → A can
+  // happen before a SwiftUI onChange callback gets a chance to run.
+  private(set) var printerRevision = 0 {
+    didSet { inkReport.cancel() }
+  }
   @Published var printers: [Printer] = [] {
     didSet {
       if oldValue.first(where: { $0.id == queue }) != printer { printerRevision += 1 }

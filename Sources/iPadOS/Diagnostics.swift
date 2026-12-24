@@ -1,89 +1,56 @@
 import Foundation
 import OSLog
-import SwiftUI
-import UniformTypeIdentifiers
 
-enum AppLog {
+// Store bounded counts, never printer URLs/names, paths, free-form errors or
+// timestamps. Older raw log files are not read or included in the new format.
+struct AppLog: Sendable {
+  static let shared = Self(
+    suiteName: nil,
+    legacyURL: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+      .first?.appendingPathComponent("TankPrint-diag.log"))
+  let suiteName: String?
+  let legacyURL: URL?
+  private var defaults: UserDefaults? {
+    if let suiteName { return UserDefaults(suiteName: suiteName) }
+    return .standard
+  }
   private static let logger = Logger(subsystem: "local.tankprint.ipad", category: "app")
   private static let lock = NSLock()
-  private static let maxBytes = 256 * 1024
+  private static let key = "TankPrint.diagnosticEventCounts.v1"
 
-  static var fileURL: URL {
-    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-    return caches.appendingPathComponent("TankPrint-diag.log")
-  }
-
-  private static let formatter: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return f
-  }()
-
-  static func info(_ category: String, _ message: String) {
-    logger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
-    append(level: "INFO", category: category, message: message)
-  }
-
-  static func error(_ category: String, _ message: String) {
-    logger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
-    append(level: "ERROR", category: category, message: message)
-  }
-
-  static func readAll() -> String {
-    lock.withLock {
-      (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-    }
-  }
-
-  static func clear() {
-    lock.withLock {
-      try? FileManager.default.removeItem(at: fileURL)
-    }
-  }
-
-  private static func append(level: String, category: String, message: String) {
-    let timestamp = formatter.string(from: Date())
-    let line = "\(timestamp) [\(level)] [\(category)] \(message)\n"
-    guard let data = line.data(using: .utf8) else { return }
-    lock.withLock {
-      let fm = FileManager.default
-      let url = fileURL
-      try? fm.createDirectory(
-        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      if let attrs = try? fm.attributesOfItem(atPath: url.path),
-        let size = attrs[.size] as? Int, size > maxBytes,
-        let existing = try? Data(contentsOf: url)
-      {
-        let keep = existing.suffix(maxBytes / 2)
-        try? keep.write(to: url, options: .atomic)
-      }
-      if fm.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
-      } else {
-        try? data.write(to: url, options: .atomic)
+  private static func sanitized(_ defaults: UserDefaults?) -> [DiagnosticEvent: Int] {
+    let stored = defaults?.dictionary(forKey: key) ?? [:]
+    var result = [DiagnosticEvent: Int]()
+    for event in DiagnosticEvent.allCases {
+      if let count = stored[event.rawValue] as? Int, count > 0 {
+        result[event] = min(count, 9999)
       }
     }
-  }
-}
-
-struct TextLogDocument: FileDocument {
-  static var readableContentTypes: [UTType] { [.plainText] }
-  let text: String
-
-  init(text: String) {
-    self.text = text
+    return result
   }
 
-  init(configuration: ReadConfiguration) throws {
-    guard let data = configuration.file.regularFileContents,
-      let text = String(data: data, encoding: .utf8)
-    else { throw CocoaError(.fileReadCorruptFile) }
-    self.text = text
+  func counts() -> [DiagnosticEvent: Int] {
+    Self.lock.withLock { Self.sanitized(defaults) }
   }
 
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-    FileWrapper(regularFileWithContents: Data(text.utf8))
+  func record(_ event: DiagnosticEvent) {
+    Self.logger.info("\(event.rawValue, privacy: .public)")
+    Self.lock.withLock {
+      guard let defaults else { return }
+      var counts = Self.sanitized(defaults)
+      counts[event] = min((counts[event] ?? 0) + 1, 9999)
+      defaults.set(
+        Dictionary(uniqueKeysWithValues: counts.map { ($0.key.rawValue, $0.value) }),
+        forKey: Self.key)
+    }
+  }
+
+  func clear() throws {
+    try Self.lock.withLock {
+      defaults?.removeObject(forKey: Self.key)
+      if let legacyURL, FileManager.default.fileExists(atPath: legacyURL.path) {
+        try FileManager.default.removeItem(at: legacyURL)
+      }
+    }
   }
 }

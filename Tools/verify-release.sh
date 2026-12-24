@@ -5,6 +5,18 @@ cd "$(dirname "$0")/.."
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
 base="TankPrint-$version-macOS-universal"
 assets=$(cd "${1:-build}" && pwd)
+# Fail before unpacking or mounting anything if the downloadable set is
+# incomplete or either package differs from its exact expected manifest.
+for asset in "$base.zip" "$base.dmg" SHA256SUMS.txt; do
+  if [[ ! -f "$assets/$asset" || ! -s "$assets/$asset" ]]; then
+    echo "Missing or empty release asset: $asset" >&2
+    exit 1
+  fi
+done
+if ! (cd "$assets" && shasum -a 256 "$base.zip" "$base.dmg" | cmp -s - SHA256SUMS.txt); then
+  echo "Release checksum mismatch: $base.zip or $base.dmg" >&2
+  exit 1
+fi
 check=$(mktemp -d "${TMPDIR:-/tmp}/TankPrint-check.XXXXXX")
 mounted=false
 cleanup() {
@@ -24,10 +36,6 @@ verify_app() {
     cmp "Resources/$item" "$app/Contents/Resources/$item"
   done
 }
-(
-  cd "$assets"
-  shasum -a 256 "$base.zip" "$base.dmg" | cmp - SHA256SUMS.txt
-)
 ditto -x -k "$assets/$base.zip" "$check/unzip"
 verify_app "$check/unzip/TankPrint.app"
 hdiutil verify "$assets/$base.dmg"

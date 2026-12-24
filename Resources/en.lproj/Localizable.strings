@@ -315,6 +315,9 @@
 "Installed version" = "Installed version";
 "Check for Updates…" = "Check for Updates…";
 "View TankPrint %@ on GitHub" = "View TankPrint %@ on GitHub";
+"Checking for updates…" = "Checking for updates…";
+"You’re offline. Reconnect and try again." = "You’re offline. Reconnect and try again.";
+"The update check timed out. Try again." = "The update check timed out. Try again.";
 "Up to date. Latest stable version: %@" = "Up to date. Latest stable version: %@";
 "Could not check for updates. Try again later." = "Could not check for updates. Try again later.";
 "Open GitHub Releases" = "Open GitHub Releases";
@@ -435,3 +438,29 @@
 "First side unusable · Isolate and start again" = "First side unusable · Isolate and start again";
 "Last verified position (0 if none)" = "Last verified position (0 if none)";
 "Print positions · %@" = "Print positions · %@";
+
+/* Redacted diagnostics and restorable preset backups */
+"Preview diagnostic copy…" = "Preview diagnostic copy…";
+"Preview experiment copy…" = "Preview experiment copy…";
+"Redacted diagnostics" = "Redacted diagnostics";
+"Yes" = "Yes";
+"No" = "No";
+"Color: %@" = "Color: %@";
+"Duplex: %@" = "Duplex: %@";
+"Pages per side: %@" = "Pages per side: %@";
+"Copies: %@" = "Copies: %@";
+"Printer selected: %@" = "Printer selected: %@";
+"Printer state: %@" = "Printer state: %@";
+"Diagnostic event counts (no timestamps or messages)" = "Diagnostic event counts (no timestamps or messages)";
+"IPP validation unavailable on this platform." = "IPP validation unavailable on this platform.";
+"IPP client error" = "IPP client error";
+"IPP server error" = "IPP server error";
+"Review before sharing. Only the text below will be exported; it cannot restore settings. Names, addresses, paths and raw logs are excluded." = "Review before sharing. Only the text below will be exported; it cannot restore settings. Names, addresses, paths and raw logs are excluded.";
+"Share copy" = "Share copy";
+"Save copy…" = "Save copy…";
+"Export a restorable preset backup?" = "Export a restorable preset backup?";
+"Export backup…" = "Export backup…";
+"Unlike a redacted diagnostic copy, this backup keeps preset names, printer or queue identifiers and exact settings for import. Share only with people you trust." = "Unlike a redacted diagnostic copy, this backup keeps preset names, printer or queue identifiers and exact settings for import. Share only with people you trust.";
+"Raw queue details are for local use only, not part of the diagnostic copy." = "Raw queue details are for local use only, not part of the diagnostic copy.";
+"Word could not provide a standard temporary folder." = "Word could not provide a standard temporary folder.";
+"Word’s temporary folder could not be used. Check folder access in Word or use LibreOffice." = "Word’s temporary folder could not be used. Check folder access in Word or use LibreOffice.";

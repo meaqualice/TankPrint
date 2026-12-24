@@ -2,6 +2,10 @@ import PDFKit
 
 @main struct SampleCheck {
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--diagnostic-privacy") {
+      try await checkDiagnosticPrivacy()
+      return
+    }
     if CommandLine.arguments.contains("--continuation") {
       try await checkDuplexContinuation()
       return
@@ -23,7 +27,7 @@ import PDFKit
       let report = InkExperiment.run(
         printer,
         Submission(queue: printer.id, options: caps.adjusted(Options()), copies: 1, profile: caps))
-      print(report)
+      print(report.text)
       return
     }
     if CommandLine.arguments.contains("--jobs") {

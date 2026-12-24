@@ -65,7 +65,7 @@ import Foundation
       }
     }
   }
-  private var phase = Phase.idle
+  @Published private var phase = Phase.idle
   private var phaseIsPreparation: Bool {
     if case .preparing = phase { return true }
     return false
@@ -129,11 +129,28 @@ import Foundation
   }
   @Published private var preparation: Task<Prepared, Error>?
   var preparationID: UUID? {
-    guard case .preparing(_, let id) = phase, preparation != nil else { return nil }
-    return id
+    switch phase {
+    case .preparing(_, let id) where preparation != nil: return id
+    case .submitting(_, let id, _, let gate) where service.transport.spoolRequest != nil && gate.canBegin:
+      return id
+    default: return nil
+    }
   }
   func cancelPreparation(_ id: UUID) {
-    if preparationID == id { preparation?.cancel() }
+    guard preparationID == id else { return }
+    switch phase {
+    case .preparing: preparation?.cancel()
+    case .submitting(_, _, _, let gate): _ = gate.cancelBeforeSend()
+    case .idle: break
+    }
+  }
+  private func handoff(attempt: UUID?, prior: [RecoveryStore.Attempt] = [], requireAll: Bool = false,
+    retryOf: BackDispatch.RetryReceipt? = nil) -> BackDispatch {
+    BackDispatch(attempt: attempt, prior: prior, requireAll: requireAll, retryOf: retryOf) { [weak self] in
+      // The final gate may transition on a worker. Drop the Cancel action on the
+      // main actor; a stale button can never reopen the gate or cancel a sent job.
+      Task { @MainActor in self?.objectWillChange.send() }
+    }
   }
   @Published private(set) var progress = 0.0
   @Published private(set) var uncertainBack = false
@@ -290,6 +307,9 @@ import Foundation
         if job.number == 0 && journal?.latest(job.pass)?.id != job.attemptID { return false }
         return manual || job.polling || (job.id == back?.frontID && backJobID != nil)
       }
+      if service.tagsSinglePass && job.attemptID != nil {
+        return job.polling || (manual && (job.state != .completed || job.retry != nil))
+      }
       return job.number > 0 && (job.polling || (manual && !job.state.terminal))
     }
     guard !active.isEmpty else { return }
@@ -300,6 +320,12 @@ import Foundation
     do {
       snapshot = try await BackgroundRead.run(seconds: 12) { _ in read(active) }
     } catch is CancellationError { return } catch {
+      if service.tagsSinglePass {
+        let affected = Set(active.filter { $0.taskID == nil }.map(\.id))
+        for i in history.indices where affected.contains(history[i].id) {
+          history[i].observeReceipt(nil)
+        }
+      }
       if manual {
         self.error = error.localizedDescription
         if continuing {
@@ -310,7 +336,22 @@ import Foundation
       }
       return
     }
-    let ids = Set(active.filter { $0.taskID == nil || $0.taskID == back?.taskID }.map(\.id))
+    var ids = Set(active.filter { $0.taskID == nil || $0.taskID == back?.taskID }.map(\.id))
+    // Don't let a recycled number on a past single-sided/automatic job
+    // poison another row with that number or freeze an unrelated manual job.
+    if service.tagsSinglePass {
+      for i in history.indices where history[i].taskID == nil && ids.remove(history[i].id) != nil {
+        let job = history[i]
+        if let state = snapshot.verifiedState(for: job), state != .unknown {
+          if let number = snapshot.recovered[job.id], job.number == 0 { history[i].number = number }
+          history[i].detail = snapshot.details[job.id]
+          history[i].reportedSheets = snapshot.reportedSheets[job.id]
+          history[i].observeReceipt(state)
+        } else {
+          history[i].observeReceipt(nil)
+        }
+      }
+    }
     if !snapshot.conflicts.isDisjoint(with: ids) {
       markConflict()
       return
@@ -358,7 +399,9 @@ import Foundation
       let job = history[i]
       let state = results[job.queue]?[job.number]
       guard let task = job.taskID else {
-        history[i].update(state)
+        // Untagged backends have their own ledger. CUPS standalone rows can
+        // only be updated by refreshJobs after per-receipt verification.
+        if !service.tagsSinglePass { history[i].update(state) }
         continue
       }
       guard task == back?.taskID, let attempt = job.attemptID, !damagedRecovery, !backConflict,
@@ -501,7 +544,10 @@ import Foundation
       do {
         try await Task.detached { try execute(action, job) }.value
         await refreshJobs(manual: true)
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        self.error = error.localizedDescription
+        if service.tagsSinglePass && job.taskID == nil { await refreshJobs(manual: true) }
+      }
     }
   }
 
@@ -520,7 +566,10 @@ import Foundation
 
   func canRetry(_ job: TrackedJob) -> Bool {
     guard !continuing, job.canRetry, !backConflict, !damagedRecovery else { return false }
-    guard let pending = back else { return job.taskID == nil }
+    guard let pending = back else {
+      return job.taskID == nil && (!service.tagsSinglePass ||
+        (job.attemptID != nil && job.deviceID != nil && job.number > 0))
+    }
     guard !pending.paused, !checkingJobs, job.taskID == pending.taskID else { return false }
     if job.pass == .second { return job.id == backJobID && frontJob?.state == .completed }
     return job.id == pending.frontID && backJobID == nil && !uncertainBack
@@ -534,20 +583,32 @@ import Foundation
       dispatch(pending, pass: job.pass, retrying: id)
       return
     }
-    guard reserve(.submitting(saved.request.queue, UUID(), job.pass, BackDispatch())) else {
+    var prior: BackDispatch.RetryReceipt?
+    if service.tagsSinglePass {
+      guard let token = job.attemptID, job.deviceID != nil, job.number > 0 else { return }
+      prior = .init(attempt: token, number: job.number, state: job.state)
+    }
+    let gate = handoff(attempt: service.tagsSinglePass ? UUID() : nil, retryOf: prior)
+    guard reserve(.submitting(saved.request.queue, UUID(), job.pass, gate)) else {
       return
     }
     Task {
       defer { finishSubmission() }
       do {
-        try await single(saved, pass: job.pass)
+        try await single(saved, pass: job.pass, gate: gate)
         if let i = history.firstIndex(where: { $0.id == id }) { history[i].retry = nil }
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        if gate.attempt != nil && gate.hasBegun, let i = history.firstIndex(where: { $0.id == id }) {
+          history[i].retry = nil // uncertain replacement owns the files; never resend the old row
+        }
+        self.error = error.localizedDescription
+        if gate.attempt != nil && !gate.hasBegun { await refreshJobs(manual: true) }
+      }
     }
   }
 
   private func reportProgress(_ id: UUID, _ pass: TrackedJob.Pass, _ done: Int, _ total: Int) {
-    guard preparationID == id else { return }
+    guard case .preparing(_, let active) = phase, active == id else { return }
     note = tr("Preparing to print…") + " " + tr("%@ · %@ of %@", pass.label, done, total)
     progress = Double(done) / Double(total)
   }
@@ -616,12 +677,13 @@ import Foundation
         let files = prepared.files
         if let record = prepared.record {
           journal = record
-          let gate = BackDispatch(attempt: UUID())
+          let gate = handoff(attempt: UUID())
           phase = .submitting(request.queue, id, pass, gate)
           try await sendPass(files, pass: pass, gate: gate, originals: sources)
         } else {
-          phase = .submitting(request.queue, id, pass, BackDispatch())
-          try await single(RetryData(request: request, files: files), pass: pass)
+          let gate = handoff(attempt: service.tagsSinglePass ? UUID() : nil)
+          phase = .submitting(request.queue, id, pass, gate)
+          try await single(RetryData(request: request, files: files), pass: pass, gate: gate)
         }
       } catch is CancellationError {
         note = tr("Preparation canceled")
@@ -633,6 +695,11 @@ import Foundation
             failedRecovery(error)
           }
         }
+        if (error as? SubmissionBlock) == .canceled && !damagedRecovery {
+          self.error = ""
+          note = tr("Preparation canceled")
+          return
+        }
         self.error = error.localizedDescription
         let definitelyNotSent =
           error is SubmissionBlock || error is PrintSpaceError || phaseIsPreparation
@@ -643,7 +710,7 @@ import Foundation
     }
   }
 
-  private func single(_ data: RetryData, pass: TrackedJob.Pass) async throws {
+  private func single(_ data: RetryData, pass: TrackedJob.Pass, gate: BackDispatch) async throws {
     let send = service.sendFile
     #if os(macOS)
       note = tr("Submitting to CUPS…")
@@ -651,9 +718,23 @@ import Foundation
       note = AppLanguage.isEnglish ? "Submitting to AirPrint…" : "正在提交至 AirPrint…"
     #endif
     try recovery.space.require(data.files.folder)
-    let number = try await Task.detached { try send(data.request, data.files.front, nil) }.value
-    let job = TrackedJob(queue: data.request.queue, number: number, pass: pass, retry: data)
-    history.insert(job, at: 0)
+    func row(_ number: Int32) -> TrackedJob {
+      TrackedJob(queue: data.request.queue, number: number, pass: pass, attemptID: gate.attempt,
+        deviceID: gate.attempt == nil ? nil : data.request.identity, retry: data)
+    }
+    let number: Int32
+    do {
+      number = try await gate.value(of: Task.detached { try send(data.request, data.files.front, data.files, gate) })
+      guard number > 0 else { throw Problem(tr("Submission failed. Check the print queue before retrying.")) }
+    } catch {
+      if gate.attempt != nil && gate.hasBegun {
+        var uncertain = row(0)
+        uncertain.state = .unknown
+        history.insert(uncertain, at: 0)
+      }
+      throw error
+    }
+    history.insert(row(number), at: 0)
     #if os(macOS)
       note = tr("Sent to print queue") + " #\(number)"
     #else
@@ -668,7 +749,7 @@ import Foundation
     verified: Bool = false, work: RecoveryStore.Work? = nil
   ) {
     guard !backConflict, !pending.paused, !checkingJobs, !damagedRecovery else { return }
-    let gate = BackDispatch(
+    let gate = handoff(
       attempt: UUID(), prior: journal?.attempts ?? [], requireAll: work != nil)
     guard reserve(.submitting(pending.request.queue, pending.taskID, pass, gate)) else { return }
     Task {
@@ -695,8 +776,9 @@ import Foundation
     let store = recovery
     let request = original.request
     let initial = originals != nil
+    try gate.checkWaiting()
     do {
-      try await Task.detached {
+      try await gate.value(of: Task.detached {
         let disk = try store.read()
         guard disk.taskID == original.taskID, disk.request == request else {
           throw CocoaError(.fileReadCorruptFile)
@@ -704,24 +786,28 @@ import Foundation
         try store.verify(disk)
         try disk.verify(first: files.front, second: files.back)
         try store.space.require(files.folder)
-      }.value
+      })
     } catch {
-      if !(error is PrintSpaceError) { failedRecovery(error) }
+      if (error as? SubmissionBlock) != .canceled && !(error is PrintSpaceError) { failedRecovery(error) }
       throw error
     }
+    try gate.checkWaiting()
     let subset: PrintFiles?
     if let work {
-      subset = try await Task.detached {
-        try work.extract(from: files, size: request.options.size, space: store.space)
-      }.value
+      subset = try await gate.value(of: Task.detached {
+        try work.extract(from: files, size: request.options.size, space: store.space, checkWaiting: { try gate.checkWaiting() })
+      })
     } else {
       subset = nil
     }
     defer { withExtendedLifetime(subset) {} }
     if let originals {
-      try await Task.detached {
-        for i in Set(original.sheets.map { $0.front.doc }) { try originals[i].verifyOriginal() }
-      }.value
+      try await gate.value(of: Task.detached {
+        for i in Set(original.sheets.map { $0.front.doc }) {
+          try Task.checkCancellation()
+          try originals[i].verifyOriginal()
+        }
+      })
     }
     guard var intent = journal, intent.taskID == original.taskID, !backConflict, !damagedRecovery,
       intent.latest(.first) == original.latest(.first),
@@ -729,6 +815,7 @@ import Foundation
       !intent.quantityMismatch, !intent.terminal,
       work != nil || pass == .first || (frontJob?.state.allowsBack == true && backJobID == previous)
     else { throw SubmissionBlock.canceled }
+    try gate.checkWaiting()
     if let previous {
       guard let current = history.first(where: { $0.id == previous }), current.canRetry,
         current.attemptID == intent.latest(pass)?.id
@@ -756,7 +843,8 @@ import Foundation
     let number: Int32?
     let failure: Error?
     do {
-      let answer = try await Task.detached { try send(request, url, gate) }.value
+      let owner = subset ?? files
+      let answer = try await gate.value(of: Task.detached { try send(request, url, owner, gate) })
       guard answer > 0 else { throw CocoaError(.fileReadCorruptFile) }
       number = answer
       failure = nil

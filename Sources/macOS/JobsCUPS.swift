@@ -4,7 +4,7 @@ extension BackDispatch {
   // Production-only last look after device inspection. A reused number or
   // newly visible unacknowledged job must never authorize another send.
   func checkPriorJobs(_ queue: String) throws {
-    guard !prior.isEmpty else { return }
+    guard retryOf != nil || !prior.isEmpty else { return }
     var titles = [Int32: String]()
     let states = JobState.scan(queue) { titles[$0] = $1 }
     guard cupsLastError().rawValue < 0x400 else { throw SubmissionBlock.unavailable }
@@ -14,7 +14,7 @@ extension BackDispatch {
 
 extension PrintTransport {
   static let live = PrintTransport(
-    list: PrinterService.list, inspect: PrinterService.inspect,
+    list: { PrinterService.list() }, inspect: { PrinterService.inspect($0) },
     spool: { try Submission.spool($0, $1, $2, connection: nil) },
     spoolAttempt: { try Submission.spool($0, $1, $2, connection: nil, attempt: $3) },
     checkPriorJobs: { try $1.checkPriorJobs($0) })
@@ -65,17 +65,19 @@ extension JobState {
 
 extension JobAction {
   func run(_ job: TrackedJob) throws {
-    let check = QueueSnapshot.read([job])
-    guard check.conflicts.isEmpty, let state = check.states[job.queue]?[job.number],
-      state.actions.contains(self)
-    else {
-      throw Problem(tr("Refresh the queue and check the job status."))
-    }
-    let target = "\(job.queue)-\(job.number)"
+    guard job.number > 0, job.attemptID != nil, job.deviceID != nil,
+      QueueSnapshot.read([job]).verifiedState(for: job)?.actions.contains(self) == true
+    else { throw Problem(tr("Refresh the queue and check the job status.")) }
+    let op: ipp_op_t
     switch self {
-    case .hold, .resume:
-      _ = try Spool.run("lp", ["-i", target, "-H", self == .hold ? "hold" : "resume"])
-    case .cancel: _ = try Spool.run("cancel", [target])
+    case .hold: op = IPP_OP_HOLD_JOB
+    case .resume: op = IPP_OP_RELEASE_JOB
+    case .cancel: op = IPP_OP_CANCEL_JOB
+    }
+    // Mutate the same configured libcups scheduler/queue we just read, not
+    // a subprocess with a different CUPS_SERVER environment.
+    guard tp_control_job(job.queue, job.number, op) != 0 else {
+      throw Problem(String(cString: cupsLastErrorString()))
     }
   }
 }
@@ -89,13 +91,14 @@ extension QueueSnapshot {
       for job in jobs where job.queue == queue { snapshot.match(job, titles: titles) }
     }
     for job in jobs {
-      guard let state = snapshot.states[job.queue]?[job.number],
+      guard let attempt = job.attemptID, let state = snapshot.verifiedState(for: job),
         job.pass == .first || job.pass == .second
           || [.aborted, .stopped, .held, .canceled].contains(state)
       else { continue }
       var buffer = [CChar](repeating: 0, count: 1024)
       var sheets: Int32 = -1
-      tp_job_detail(job.number, &buffer, buffer.count, &sheets)
+      let number = snapshot.recovered[job.id] ?? job.number
+      tp_job_detail(number, "TankPrint-" + attempt.uuidString, &buffer, buffer.count, &sheets)
       if sheets >= 0 { snapshot.reportedSheets[job.id] = Int(sheets) }
       if buffer[0] != 0 { snapshot.details[job.id] = String(cString: buffer) }
     }

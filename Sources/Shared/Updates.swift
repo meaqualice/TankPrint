@@ -1,6 +1,7 @@
+import Combine
 import Foundation
 
-struct StableVersion: Comparable, CustomStringConvertible {
+struct StableVersion: Comparable, CustomStringConvertible, Sendable {
   let parts: [Int]
 
   init?(_ value: String) {
@@ -62,5 +63,70 @@ enum Updates {
       throw URLError(.badServerResponse)
     }
     return try parse(data, status: http.statusCode)
+  }
+}
+
+/// Store meaning, not translated text, so a language change never triggers a request.
+enum UpdateCheckState: Equatable, Sendable {
+  enum Failure: Sendable {
+    case offline, timeout, other
+    init(_ error: Error) {
+      switch (error as? URLError)?.code {
+      case .notConnectedToInternet: self = .offline
+      case .timedOut: self = .timeout
+      default: self = .other
+      }
+    }
+  }
+  case idle, checking, upToDate(StableVersion), available(StableVersion), failed(Failure)
+
+  var isFailure: Bool {
+    if case .failed = self { return true }
+    return false
+  }
+  var buttonTitle: String { isFailure ? tr("Retry") : tr("Check for Updates…") }
+  var message: String? {
+    switch self {
+    case .idle, .available: return nil
+    case .checking: return tr("Checking for updates…")
+    case .upToDate(let v): return tr("Up to date. Latest stable version: %@", v)
+    case .failed(.offline): return tr("You’re offline. Reconnect and try again.")
+    case .failed(.timeout): return tr("The update check timed out. Try again.")
+    case .failed(.other): return tr("Could not check for updates. Try again later.")
+    }
+  }
+  var link: (title: String, url: URL)? {
+    switch self {
+    case .available(let v): return (tr("View TankPrint %@ on GitHub", v), v.page)
+    case .failed: return (tr("Open GitHub Releases"), Updates.releases)
+    default: return nil
+    }
+  }
+}
+
+/// One gate for the app menu and both windows. Change state *before* suspending.
+@MainActor final class UpdateChecker: ObservableObject {
+  @Published private(set) var state: UpdateCheckState = .idle
+  private let current: StableVersion?
+  private let fetch: @Sendable () async throws -> StableVersion
+
+  init(installed: String = Updates.installed,
+       fetch: @escaping @Sendable () async throws -> StableVersion = { try await Updates.latest() }) {
+    current = StableVersion(installed)
+    self.fetch = fetch
+  }
+
+  @discardableResult
+  func check() -> Task<Void, Never>? {
+    guard state != .checking else { return nil }
+    state = .checking
+    return Task {
+      do {
+        let latest = try await fetch()
+        state = current.map { latest <= $0 } == true ? .upToDate(latest) : .available(latest)
+      } catch {
+        state = .failed(.init(error))
+      }
+    }
   }
 }

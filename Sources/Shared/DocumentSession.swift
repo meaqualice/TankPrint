@@ -27,9 +27,9 @@ import PDFKit
       var start = 0
       for doc in docs {
         if doc.id == anchor.document {
-          return anchor.page < doc.document.pageCount ? start + anchor.page : nil
+          return anchor.page < doc.pageCount ? start + anchor.page : nil
         }
-        start += doc.document.pageCount
+        start += doc.pageCount
       }
       return nil
     }
@@ -37,11 +37,11 @@ import PDFKit
       anchor = nil
       guard var page = newValue, page >= 0 else { return }
       for doc in docs {
-        if page < doc.document.pageCount {
+        if page < doc.pageCount {
           anchor = PageAnchor(document: doc.id, page: page)
           return
         }
-        page -= doc.document.pageCount
+        page -= doc.pageCount
       }
     }
   }
@@ -124,7 +124,7 @@ import PDFKit
       return PreviewRequest(docs[f.doc], cells, o, rotate: f.rotate)
     }
   }
-  var counts: [Int] { docs.map { $0.document.pageCount } }
+  var counts: [Int] { docs.map { $0.pageCount } }
   private struct PlanKey: Equatable {
     let documents: [UUID], counts: [Int]
     let options: Options
@@ -280,12 +280,12 @@ import PDFKit
       var start = 0
       for doc in oldDocs {
         starts[doc.id] = start
-        start += doc.document.pageCount
+        start += doc.pageCount
       }
       var kept = [Int]()
       var base = 0
       for doc in updated {
-        let length = doc.document.pageCount
+        let length = doc.pageCount
         if let old = starts[doc.id] {
           for i in 0..<length where selected.contains(old + i) { kept.append(base + i) }
         }

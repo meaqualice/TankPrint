@@ -26,12 +26,13 @@ if [[ "${1:-}" == test ]]; then
   cp Resources/Word.applescript build/Word.applescript
   xcrun swiftc "${flags[@]}" Sources/Shared/{Localization,Platform,Core,DuplexPlanner,PrintResources}.swift Sources/macOS/Word.swift Tests/WordCheck.swift -o build/word-check
   build/word-check -interfaceLanguage zh-Hans
+  # Exercise the optional Word smoke entry through fakes only, even on machines with Word.
+  python3 Tests/word-smoke-offline.py
   bash Tests/printer-check.sh
   build/printer-check
   xcrun swiftc "${flags[@]}" -import-objc-header Sources/macOS/Printing.h Sources/Shared/{Localization,Platform,Core,PrinterModels,Capabilities}.swift Sources/macOS/{Word,PrintersCUPS}.swift Tests/LocalizationCheck.swift -lcups -o build/check-language
   build/check-language
-  xcrun swiftc "${flags[@]}" Sources/Shared/Updates.swift Tests/UpdateCheck.swift -o build/update-check
-  build/update-check
+  ./Tests/update-check.sh
   exit
 fi
 app=build/TankPrint.app

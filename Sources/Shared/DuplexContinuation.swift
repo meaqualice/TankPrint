@@ -237,7 +237,9 @@ extension RecoveryStore.Record {
 extension RecoveryStore.Work {
   // Extract vector pages from the verified spool copy. The temporary owner
   // lives through synchronous submission and cleans up even on a blocked send.
-  func extract(from files: PrintFiles, size: CGSize, space: PrintSpace) throws -> PrintFiles {
+  func extract(from files: PrintFiles, size: CGSize, space: PrintSpace,
+    checkWaiting: () throws -> Void = {}) throws -> PrintFiles {
+    try checkWaiting()
     let source = pass == .first ? files.front : files.back
     let output = try PrintFiles()
     try space.require(
@@ -254,6 +256,7 @@ extension RecoveryStore.Work {
     do {
       defer { context.closePDF() }
       for index in range where !skips.contains(index) {
+        try checkWaiting()
         try Task.checkCancellation()
         try autoreleasepool {
           guard let page = pdf.page(at: index + 1) else { throw CocoaError(.fileReadCorruptFile) }

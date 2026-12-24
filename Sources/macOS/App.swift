@@ -38,6 +38,7 @@ struct StudioView: View {
   @State private var resolveDuplex = false
   @StateObject private var form = FormState()
   @StateObject private var optionsReport = QueueReport()
+  @State private var showBackupWarning = false
   var nav: [String] {
     [
       tr("Print Documents"), tr("Presets"), tr("Print Jobs"), tr("Printers"), tr("Diagnostics"),
@@ -174,6 +175,9 @@ struct StudioView: View {
     .onChange(of: s.printer?.identity) { _, _ in optionsReport.cancel() }
     .onChange(of: s.queue) { _, _ in optionsReport.cancel() }
     .onChange(of: s.language) { _, _ in optionsReport.cancel() }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+      if let window = event.object as? NSWindow, window === s.sceneWindow { s.windowDidClose() }
+    }
     .onDisappear { optionsReport.cancel() }
     #if TANKPRINT_WINDOW_TEST
       .onAppear {
@@ -634,7 +638,7 @@ struct StudioView: View {
               }
             }
             Spacer()
-            Text(tr("Pages: %@", s.docs[i].document.pageCount))
+            Text(tr("Pages: %@", s.docs[i].pageCount))
             Button {
               s.editQueue { $0.swapAt(i, i - 1) }
             } label: {
@@ -706,26 +710,17 @@ struct StudioView: View {
             optionsReport.read { try options(queue, $0) }
           }.disabled(s.printer == nil && !optionsReport.running)
           Text(optionsReport.text).textSelection(.enabled)
+          if !optionsReport.text.isEmpty {
+            Text(tr("Raw queue details are for local use only, not part of the diagnostic copy."))
+              .font(.caption).foregroundStyle(.secondary)
+          }
         }
         if s.tab == 4 {
           InkLab(s: s)
           Section(tr("Offline Checks")) {
             Button(tr("Add 32-Page Sample")) { s.sample() }
-            Button(tr("Export Diagnostics…")) {
-              let p = NSSavePanel()
-              p.allowedContentTypes = [.plainText]
-              p.nameFieldStringValue = "TankPrint-Diagnostics.txt"
-              if p.runModal() == .OK, let u = p.url {
-                s.attempt {
-                  try
-                    ([
-                      "TankPrint " + Updates.installed, s.printerTitle, s.queue,
-                      s.deviceState.label,
-                      "N-up: \(s.o.up)",
-                    ] + s.submission.arguments)
-                    .joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8)
-                }
-              }
+            DiagnosticPreviewButton(label: tr("Preview diagnostic copy…"), filename: "TankPrint-Diagnostics.txt") {
+              s.diagnosticCopy()
             }
           }
           Section(tr("Requested CUPS options · Device behavior unverified")) {
@@ -775,14 +770,15 @@ struct StudioView: View {
             ))
         }
         Section(tr("Presets")) {
-          Button(tr("Export Presets…")) {
-            let p = NSSavePanel()
-            p.allowedContentTypes = [.json]
-            p.nameFieldStringValue = "TankPrint.json"
-            if p.runModal() == .OK, let u = p.url {
-              s.attempt { try JSONEncoder().encode(s.presets).write(to: u, options: .atomic) }
+          Button(tr("Export Presets…")) { showBackupWarning = true }
+            .presetBackupWarning(isPresented: $showBackupWarning) {
+              let p = NSSavePanel()
+              p.allowedContentTypes = [.json]
+              p.nameFieldStringValue = "TankPrint.json"
+              if p.runModal() == .OK, let u = p.url {
+                s.attempt { try s.context.settings.presetBackup().write(to: u, options: .atomic) }
+              }
             }
-          }
           Button(tr("Import Presets (Skip Duplicates)…")) {
             let p = NSOpenPanel()
             p.allowedContentTypes = [.json]

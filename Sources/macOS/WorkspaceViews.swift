@@ -56,15 +56,8 @@ struct StudioCommands: Commands {
         openWindow(id: "studio")
       }.keyboardShortcut(",").disabled(!workspace.main.idle)
     }
-    CommandGroup(replacing: .printItem) {
-      Button(tr("Print…")) {
-        guard let target = owner, target.idle, !target.docs.isEmpty, !target.readingCapabilities,
-          !target.requiresDuplexChoice
-        else { return }
-        target.confirm = true
-      }.keyboardShortcut("p")
-        .disabled(!s.idle || s.docs.isEmpty || s.readingCapabilities || s.requiresDuplexChoice)
-    }
+    // The Print item uses AppKit target/action validation at dispatch time.
+    CommandGroup(replacing: .printItem) { EmptyView() }
     CommandMenu(tr("Preview")) {
       Button(tr("Zoom in")) { owner?.magnify(0.25) }.keyboardShortcut("+")
       Button(tr("Zoom out")) { owner?.magnify(-0.25) }.keyboardShortcut("-")

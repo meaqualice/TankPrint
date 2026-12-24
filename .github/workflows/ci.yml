@@ -18,7 +18,8 @@ jobs:
         run: ./Tests/ipad-build.sh
   regression:
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    # A complete Intel run already takes roughly 19.5 minutes on a cold runner.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - name: Run offline regression tests
@@ -41,6 +42,8 @@ jobs:
         run: ./build.sh
       - name: Check public releases (read only)
         if: "!cancelled() && steps.offline.outcome == 'success'"
+        env:
+          TANKPRINT_CI_RELEASE_TOKEN: ${{ github.token }}
         run: ./build/update-check --live
       - name: Convert synthetic DOCX fixtures with LibreOffice
         if: "!cancelled() && steps.offline.outcome == 'success'"

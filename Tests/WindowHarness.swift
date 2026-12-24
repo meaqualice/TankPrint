@@ -77,9 +77,14 @@ import SwiftUI
       let windows = NSApp.windows.filter(\.isVisible).map {
         "\($0.title) key=\($0.isKeyWindow) sheet=\($0.attachedSheet != nil)"
       }
-      let commands = printItems().map { "\($0.title) enabled=\($0.isEnabled)" }
+      let commands = printItems().map {
+        "\($0.title) enabled=\($0.isEnabled) action=\(String(describing: $0.action))"
+      }
+      func state(_ s: Studio) -> String {
+        "window=\(s.sceneWindow?.title ?? "-") idle=\(s.idle) reading=\(s.readingCapabilities) duplexChoice=\(s.requiresDuplexChoice)"
+      }
       throw Problem(
-        "\(name) timed out. commands=\(commands), active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
+        "\(name) timed out. commands=\(commands), main=\(state(m)), quick=\(state(q)), active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "-"), windows=\(windows), confirmations=\(m.confirm)/\(q.confirm), documents=\(m.total)/\(q.total), errors=\(m.error) / \(q.error)"
       )
     }
     func key(_ text: String, _ code: UInt16, _ command: Bool, _ w: NSWindow) throws -> NSEvent {
@@ -105,7 +110,7 @@ import SwiftUI
       }
       return result
     }
-    func checkPrint(_ target: NSWindow, _ owner: Studio, _ other: Studio) async throws {
+    func focus(_ target: NSWindow, _ owner: Studio) async throws {
       target.makeKeyAndOrderFront(nil)
       target.makeKey()
       target.makeMain()
@@ -119,6 +124,9 @@ import SwiftUI
         (target.isKeyWindow || (!NSApp.isActive && NSApp.orderedWindows.first === target))
           && owner.idle && !owner.readingCapabilities
       }
+    }
+    func checkPrint(_ target: NSWindow, _ owner: Studio, _ other: Studio) async throws {
+      try await focus(target, owner)
       // A key window can be visible before the File menu has been validated.
       // Dispatch a single real shortcut only once the target owns that menu.
       try await wait("enable Command-P \(target.title)") {
@@ -167,6 +175,14 @@ import SwiftUI
     open("jobs")
     try await wait("job center with pending first pass") { window("Print Jobs") != nil }
     let center = window("Print Jobs")!
+    // An actual foreground utility window must not print the last document.
+    center.makeKeyAndOrderFront(nil)
+    if !NSApp.isActive { center.orderFrontRegardless() }
+    try await wait("no document Print command in the job center") {
+      let items = printItems()
+      return (center.isKeyWindow || (!NSApp.isActive && NSApp.orderedWindows.first === center))
+        && items.count == 1 && !items[0].isEnabled
+    }
     q.reloadWindow = .center
     try await wait("reload guide in job center") { center.attachedSheet != nil }
     q.jobs.setQuantityMismatch(true, task: task)
@@ -206,7 +222,16 @@ import SwiftUI
       return q.sceneWindow === visible && q.idle && !q.readingCapabilities
     }
     let reopened = window("Quick Print")!
+    // Leave the front document ineligible while switching to a ready one.
+    // The menu must follow focus even when neither session changes again.
+    try await focus(reopened, q)
+    q.busy = true
+    try await wait("disable Command-P for busy Quick Print") {
+      let items = printItems()
+      return !items.isEmpty && items.allSatisfy { !$0.isEnabled }
+    }
     try await checkPrint(main, m, q)
+    q.busy = false
     try await checkPrint(reopened, q, m)
     reopened.performClose(nil)
     try await wait("close quick") { !reopened.isVisible }

@@ -127,8 +127,13 @@ enum AirPrintResources {
     try begin(2)
     let kids = (0..<count).map { "\(3 + 2 * $0) 0 R" }.joined(separator: " ")
     try line("<< /Type /Pages /Count \(count) /Kids [\(kids)] >>\nendobj\n")
-    let body = Data(("0 0 0 rg 5 5 20 20 re f\n%" + String(repeating: "x", count: 24 * 1024) + "\n").utf8)
+    // Distinct left/middle/right ink marks make the first, middle and last
+    // rendered preview visibly distinguishable, not merely correctly numbered.
+    let bodies = [5, 26, 47].map { x in
+      Data(("0 0 0 rg \(x) 5 16 20 re f\n%" + String(repeating: "x", count: 24 * 1024) + "\n").utf8)
+    }
     for i in 0..<count {
+      let body = bodies[i == 0 ? 0 : i == count - 1 ? 2 : 1]
       let id = 3 + 2 * i
       try begin(id)
       try line("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> /Contents \(id+1) 0 R >>\nendobj\n")
@@ -326,6 +331,53 @@ enum AirPrintResources {
       "PASS JPEG: all 8 EXIF orientations (including mirrors), full DCT entropy and ICC retained, private metadata excluded"
     )
   }
+  @MainActor static func previewLarge(at directory: URL) async throws {
+    let url = directory.appendingPathComponent("large.pdf")
+    let source = try await BackgroundRead.run(seconds: 90) { _ in
+      try DocumentImporter.importFile(url, named: "large.pdf")
+    }
+    defer { DocumentImporter.removeLocalCopy(for: source) }
+    let size = try PrintSpace.size(url)
+    precondition(size > 96 * 1024 * 1024)
+    precondition(source.pageCount == count)
+    let cache = PreviewCache()
+    let options = Options(color: 0)
+    var centroid = [Double]()
+    // Exercise first, arbitrary middle, last, then a repeat hit, without reading
+    // a whole-document preview into memory or depending on the app's hardware.
+    for index in [0, count / 2, count - 1, 0] {
+      let request = PreviewRequest(source, [index], options)
+      let bytes = try await cache.render(request)
+      precondition(bytes.count <= 32 * 1024 * 1024)
+      let x: Double = try autoreleasepool {
+        guard let provider = CGDataProvider(data: bytes as CFData), let pdf = CGPDFDocument(provider),
+          pdf.numberOfPages == 1, let page = pdf.page(at: 1),
+          let canvas = CGContext(data: nil, width: 120, height: 160, bitsPerComponent: 8,
+            bytesPerRow: 120, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0), let data = canvas.data
+        else { throw Problem("No rendered preview") }
+        canvas.setFillColor(gray: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 120, height: 160))
+        canvas.concatenate(page.getDrawingTransform(.mediaBox, rect: CGRect(x: 0, y: 0, width: 120, height: 160),
+          rotate: 0, preserveAspectRatio: true))
+        canvas.drawPDFPage(page)
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        var sum = 0, ink = 0
+        for offset in 0..<(120 * 160) where pixels[offset] < 80 {
+          ink += 1; sum += offset % 120
+        }
+        guard ink > 50 else { throw Problem("Preview page has no visible marker") }
+        return Double(sum) / Double(ink)
+      }
+      centroid.append(x)
+    }
+    let renders = await cache.renders, cacheBytes = await cache.bytes
+    precondition(renders == 3 && cacheBytes <= 32 * 1024 * 1024)
+    precondition(centroid[0] + 12 < centroid[1] && centroid[1] + 12 < centroid[2]
+      && abs(centroid[0] - centroid[3]) < 1)
+    print("PASS M4 4,096-page preview: first/middle/last visible ink at x=\(centroid), 3 renders + repeat cache hit")
+    try checkedRSS("96 MiB+ / 4,096-page direct-jump previews")
+  }
+
   static func stress(_ which: String, at directory: URL) throws {
     let image = which == "photo"
     let filename = image ? "24MP.jpg" : "large.pdf"

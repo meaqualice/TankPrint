@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 @main struct TankPrint: App {
   #if TANKPRINT_WINDOW_TEST
     @StateObject private var workspace = WindowHarness.workspace()
+  #elseif TANKPRINT_WORD_IMPORT_TEST
+    @StateObject private var workspace = WordImportHarness.workspace()
   #else
     @StateObject private var workspace = Workspace()
   #endif
@@ -185,6 +187,8 @@ struct StudioView: View {
           WindowHarness.start(workspace, open: { openWindow(id: $0) })
         }
       }
+    #elseif TANKPRINT_WORD_IMPORT_TEST
+      .onAppear { if !s.independent { WordImportHarness.start(workspace) } }
     #endif
     .background(PageKeys(s: s))
     .onOpenURL { url in

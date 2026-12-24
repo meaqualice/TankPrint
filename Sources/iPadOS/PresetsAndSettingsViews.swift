@@ -239,19 +239,26 @@ struct SettingsView: View {
           }
           Text(
             ui(
-              "若 AirPrint 显示离线或选机后回退为未选择，请检查「系统设置 → 无线局域网 → 当前 Wi-Fi 详情 → 限制 IP 地址追踪」（关闭它），并确认「系统设置 → 隐私与安全性 → 本地网络 → TankPrint」已开启。",
-              "If AirPrint shows offline or resets after selecting a printer, turn off Limit IP Address Tracking in Settings → Wi-Fi → (i), and check Settings → Privacy & Security → Local Network → TankPrint."
+              "选机或连接失败时，请确认打印机已开机、与 iPad 位于同一局域网，在系统设置 → 隐私与安全性 → 本地网络中检查 TankPrint 的权限，再返回应用重试连接。无需关闭系统隐私防护。",
+              "If selection or connection fails, check that the printer is on and on the same local network. Check TankPrint's permission in Settings → Privacy & Security → Local Network, then reconnect in the app. Do not disable system privacy protection."
             )
           )
           .font(.caption)
           .foregroundStyle(.secondary)
         }
 
+        Section(ui("隐私", "Privacy")) {
+          Text(ui("导入与排版在本机完成。打印会把内容交给您选择的打印机或系统 AirPrint；分享时接收方可以获取所选内容。", "Import and layout happen on-device. Printing sends content to the selected printer or system AirPrint, and sharing gives the recipient the selected content."))
+            .font(.footnote).foregroundStyle(.secondary)
+          NavigationLink(ui("隐私说明", "Privacy Notice")) { PadPrivacyNoticeView() }
+            .accessibilityIdentifier("settings.privacy")
+        }
+
         Section(ui("iPadOS v1 说明", "About iPadOS v1")) {
           LabeledContent(ui("版本", "Version"), value: Updates.installed)
           LabeledContent(
             ui("当前阶段", "Milestone"),
-            value: ui("M3 AirPrint 与双面恢复", "M3 AirPrint & Duplex Recovery")
+            value: ui("M4 测试分发准备", "M4 Distribution Preparation")
           )
           Text(
             ui(

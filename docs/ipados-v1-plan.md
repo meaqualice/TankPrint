@@ -1,6 +1,6 @@
 # TankPrint iPadOS v1 规划与交接文档
 
-> **当前版本**：TankPrint v0.7.2（构建号 15，2026-12-22） · macOS 14+ / iPadOS 17+ · Swift 5 · `LicenseRef-MITNC-1.0`（M1–M3 已完成并通过 iPad 真机验收；M4 待办）
+> **版本定位**：稳定版 v0.7.4（17）；本分支是 0.8.0（18）本地工程候选。macOS 14+ / iPadOS 17+ · Swift 5 · `LicenseRef-MITNC-1.0`。M1–M3 的历史验收与本次 M4 的模拟器验证分开记录；[M4 候选验收与边界](v0.8.0-candidate.md)。
 > **文档用途**：从云端 Linux 环境切换到本地 macOS（Xcode）开发时的需求与技术边界清单，并记录 M1–M3 实机踩坑与完成状态。
 
 ---
@@ -120,8 +120,9 @@
   - 实现 `AirPrintTransport`（`UIPrinterPickerController`、`contactPrinter`、`UIPrinter` 锁定直发、`choosePaper` 匹配）。
   - 接入冻结双趟 PDF 持久化、用户出纸确认 UI、断点续打/损坏纸重建、按 `UIPrinter.url` 存纠错与补白偏好，以及 `output-bin=face-up` AirPrint 自动倒序补偿。
   - 验收：iPad 真机实体打印与手动双面测试通过。
-- **⏳ M4：TestFlight 打包与体验打磨**
-  - 补 AppIcon、出口合规、`PrivacyInfo.xcprivacy`、中英文文案检查，上传 TestFlight 小范围实测。
+- **M4：工程候选与体验打磨；分发待后续授权**
+  - 本分支验证未签分发的设备归档、隐私声明、图标和中英说明；窗口、预览、选机与重连采用独立模拟器和无纸驱动。
+  - 未提交 TestFlight；分机型真机矩阵、正式签名/账号信息和公开隐私政策待开发者确认。
   - 后续按需评估：Share Extension、iPhone 紧凑布局、局域网 IPP/IPPS 直连后端、iPadOS 多场景双窗口。
 
 ---

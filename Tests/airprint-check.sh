@@ -15,6 +15,7 @@ CFFIXED_USER_HOME="$root" TMPDIR="$root/tmp/" ./build/airprint-check
 export CFFIXED_USER_HOME="$root" TMPDIR="$root/tmp/"
 ./build/airprint-check --fixtures "$root"
 ./build/airprint-check --large "$root"
+./build/airprint-check --preview-large "$root"
 ./build/airprint-check --photo "$root"
 
 cp Tests/Fixtures/TankPrint-24MP.heic "$root/24MP.heic"

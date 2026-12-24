@@ -422,23 +422,43 @@ import UniformTypeIdentifiers
   private func converted(_ url: URL, engine: DocumentEngine, index: Int, count: Int)
     async throws -> WordResult
   {
-    do { return try await convertDocument(url, engine, index, count) } catch let error
-      as WordExportFailure
-    {
-      try Task.checkCancellation()
-      guard LibreOffice.executable != nil else { throw error }
-      let alert = NSAlert()
-      alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
-      alert.informativeText =
-        error.reason
-        + tr(
-          "\n\nThis changes the engine for this file only. Layout and page breaks may differ. Check the preview before printing."
-        )
-      alert.addButton(withTitle: tr("Use LibreOffice"))
-      alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
-      guard alert.runModal() == .alertFirstButtonReturn else { throw CancellationError() }
-      note = tr("Converting with LibreOffice…")
-      return try await convertDocument(url, .libre, index, count)
+    var offeredRestart = false
+    while true {
+      do { return try await convertDocument(url, engine, index, count) } catch let error
+        as WordExportFailure
+      {
+        try Task.checkCancellation()
+        let hasLibre = LibreOffice.executable != nil
+        // A native PDF-export refusal may be a poisoned Word process. Offer at most one
+        // explicit retry, even if LibreOffice is not installed. Never quit/relaunch Word,
+        // dismiss its dialogs, switch engines or change the user's system preferences here.
+        if engine == .word && error.restartRecommended && !offeredRestart {
+          offeredRestart = true
+          let alert = NSAlert()
+          alert.messageText = tr("Restart Word, then retry “%@”", url.lastPathComponent)
+          alert.informativeText = error.reason
+            + (hasLibre ? tr("\n\nSwitching to LibreOffice affects only this file. Check the preview before printing.") : "")
+          alert.addButton(withTitle: tr("Retry Word"))
+          if hasLibre { alert.addButton(withTitle: tr("Use LibreOffice")) }
+          alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
+          let choice = alert.runModal()
+          try Task.checkCancellation()
+          if choice == .alertFirstButtonReturn { continue }
+          guard hasLibre && choice == .alertSecondButtonReturn else { throw CancellationError() }
+        } else {
+          guard hasLibre else { throw error }
+          let alert = NSAlert()
+          alert.messageText = tr("Open “%@” with LibreOffice?", url.lastPathComponent)
+          alert.informativeText = error.reason
+            + tr("\n\nThis changes the engine for this file only. Layout and page breaks may differ. Check the preview before printing.")
+          alert.addButton(withTitle: tr("Use LibreOffice"))
+          alert.addButton(withTitle: tr("Cancel Import")).keyEquivalent = "\u{1b}"
+          guard alert.runModal() == .alertFirstButtonReturn else { throw CancellationError() }
+          try Task.checkCancellation()
+        }
+        note = tr("Converting with LibreOffice…")
+        return try await convertDocument(url, .libre, index, count)
+      }
     }
   }
 

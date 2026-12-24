@@ -48,9 +48,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.7.4</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>17</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -61,7 +61,7 @@
 		<string>_ipps._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>TankPrint checks the selected printer’s availability and status on your local network.</string>
+	<string>TankPrint finds and checks printers on your local network. When you choose to print, AirPrint sends the job to your selected printer.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

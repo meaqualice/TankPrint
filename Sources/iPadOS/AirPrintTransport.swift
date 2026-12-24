@@ -49,8 +49,16 @@ struct AirPrintHandoff: Sendable {
   func callAsFunction() throws { try authorize() }
 }
 
+enum AirPrintPickerResult: Equatable, Sendable {
+  case selected(SavedAirPrintPrinter)
+  case cancelled
+  case unreachable(URL)
+  case unavailable
+  case timedOut
+}
+
 protocol AirPrintDriver: Sendable {
-  @MainActor func pickPrinter(current: URL?) async -> SavedAirPrintPrinter?
+  @MainActor func pickPrinter(current: URL?) async -> AirPrintPickerResult
   @MainActor func presentSystemPrintSheet(
     packet: AirPrintPacket, request: Submission, attempt: UUID?
   ) async throws -> Bool
@@ -156,7 +164,6 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   // Reuse the live UIPrinter instances returned by UIPrinterPickerController so
   // PrintKit keeps resolved Bonjour TXT records and IPPS session state.
   @MainActor private var cachedPrinters = [String: UIPrinter]()
-  @MainActor private var lastVerifiedAt = [String: Date]()
   private var pickerActive = false
 
   func setPickerActive(_ active: Bool) {
@@ -167,10 +174,9 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     cacheLock.withLock { pickerActive }
   }
 
-  @MainActor private func cachePrinter(_ printer: UIPrinter, verified: Bool = false) {
+  @MainActor private func cachePrinter(_ printer: UIPrinter) {
     let key = printer.url.absoluteString
     cachedPrinters[key] = printer
-    if verified { lastVerifiedAt[key] = Date() }
   }
 
   @MainActor private func resolvePrinter(for url: URL) -> (UIPrinter, Bool) {
@@ -180,13 +186,6 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     return (UIPrinter(url: url), false)
   }
 
-  @MainActor private func recentlyVerified(_ url: URL, within seconds: TimeInterval = 30) -> Bool {
-    guard let date = lastVerifiedAt[url.absoluteString] else {
-      return false
-    }
-    return Date().timeIntervalSince(date) < seconds
-  }
-
   @MainActor private func probe(_ printer: UIPrinter) -> AirPrintReply<Bool> {
     let reply = AirPrintReply<Bool>()
     printer.contactPrinter { reply.finish(.success($0)) }
@@ -194,10 +193,10 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
   }
 
   @MainActor
-  func pickPrinter(current: URL?) async -> SavedAirPrintPrinter? {
+  func pickPrinter(current: URL?) async -> AirPrintPickerResult {
     guard !isPickerActive else {
       AppLog.shared.record(.pickerBusy)
-      return nil
+      return .unavailable
     }
     setPickerActive(true)
     defer { setPickerActive(false) }
@@ -210,7 +209,7 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
       let rootView = window.rootViewController?.view
     else {
       AppLog.shared.record(.pickerNoWindow)
-      return nil
+      return .unavailable
     }
 
     let initial = current.map { resolvePrinter(for: $0).0 }
@@ -220,32 +219,45 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     // Only the selected URL may leave the main actor. UIPrinter remains in
     // its actor-isolated cache, including while the chooser is awaiting input.
     let choice = AirPrintReply<URL?>()
-    let presented = picker.present(from: anchor, in: rootView, animated: true) { controller, selected, _ in
+    let presented = picker.present(from: anchor, in: rootView, animated: true) { controller, selected, error in
       Task { @MainActor in
-        guard selected, let printer = controller.selectedPrinter else {
-          choice.finish(.success(nil)); return
+        if let error {
+          choice.finish(.failure(error))
+          return
+        }
+        guard selected else { choice.finish(.success(nil)); return }
+        guard let printer = controller.selectedPrinter else {
+          choice.finish(.failure(Problem("Printer picker returned no destination"))); return
         }
         if choice.finish(.success(printer.url)) { self.cachePrinter(printer) }
       }
     }
-    guard presented else { return nil }
-    guard let selectedURL = try? await choice.value(seconds: 300), !Task.isCancelled else {
+    guard presented else { return .unavailable }
+    let selectedURL: URL
+    do {
+      guard let url = try await choice.value(seconds: 300), !Task.isCancelled else { return .cancelled }
+      selectedURL = url
+    } catch is CancellationError {
       picker.dismiss(animated: true)
-      return nil
+      return .cancelled
+    } catch {
+      picker.dismiss(animated: true)
+      // AirPrintReply supplies this exact sentinel when the chooser never responds.
+      return (error as? SubmissionBlock) == .unavailable ? .timedOut : .unavailable
     }
-    let selectedPrinter = resolvePrinter(for: selectedURL).0
-    let reachable = (try? await probe(selectedPrinter).value(seconds: 30)) == true
+    let printer = resolvePrinter(for: selectedURL).0
+    let reachable = (try? await probe(printer).value(seconds: 30)) == true
+    if Task.isCancelled { return .cancelled }
     AppLog.shared.record(reachable ? .probeReached : .probeUnreachable)
-    guard reachable else { return nil }
-    cachePrinter(selectedPrinter, verified: true)
-
-    return SavedAirPrintPrinter(
-      urlString: selectedPrinter.url.absoluteString,
-      name: selectedPrinter.displayName,
-      makeAndModel: selectedPrinter.makeAndModel ?? "",
-      supportsDuplex: selectedPrinter.supportsDuplex,
+    guard reachable else { return .unreachable(selectedURL) }
+    cachePrinter(printer)
+    return .selected(SavedAirPrintPrinter(
+      urlString: printer.url.absoluteString,
+      name: printer.displayName,
+      makeAndModel: printer.makeAndModel ?? "",
+      supportsDuplex: printer.supportsDuplex,
       matchedPaperSummary: nil
-    )
+    ))
   }
 
   func contact(url: URL, timeout: Double) -> AirPrintContactResult {
@@ -263,11 +275,13 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
     }
     contactLock.lock()
     defer { contactLock.unlock() }
+    guard !isPickerActive else { return unavailable }
 
     let reply = AirPrintReply<AirPrintContactResult>()
     DispatchQueue.main.async {
       guard reply.begin() else { return }
-      let (printer, cached) = self.resolvePrinter(for: url)
+      guard !self.isPickerActive else { reply.finish(.success(unavailable)); return }
+      let (printer, _) = self.resolvePrinter(for: url)
       let complete: @MainActor @Sendable (Bool) -> Void = { available in
         guard available else {
           reply.finish(.success(unavailable))
@@ -275,12 +289,10 @@ final class LiveAirPrintDriver: AirPrintDriver, @unchecked Sendable {
         }
         let result = AirPrintContactResult(reachable: true, name: printer.displayName,
           makeAndModel: printer.makeAndModel, supportsDuplex: printer.supportsDuplex)
-        if reply.finish(.success(result)), !cached || !self.recentlyVerified(url, within: 120) {
-          self.cachePrinter(printer, verified: true)
-        }
+        if reply.finish(.success(result)) { self.cachePrinter(printer) }
       }
-      if cached && self.recentlyVerified(url, within: 120) { complete(true) }
-      else { printer.contactPrinter { available in Task { @MainActor in complete(available) } } }
+      // A cached UIPrinter retains discovery metadata, not proof of reachability.
+      printer.contactPrinter { available in Task { @MainActor in complete(available) } }
     }
     return (try? reply.wait(seconds: min(timeout, 30))) ?? unavailable
   }
@@ -493,6 +505,8 @@ final class AirPrintBackend: @unchecked Sendable {
   private let packetSpace: PrintSpace
   private var storedPrinter: SavedAirPrintPrinter?
   private var storedOffline = false
+  private var selectionGeneration = 0
+  private var statusReadsSuspended = false
 
   init(defaults: UserDefaults, driver: any AirPrintDriver, space: PrintSpace = PrintSpace(),
     packetPreparation: AirPrintPacket.DirectPreparation = .init()) {
@@ -518,6 +532,7 @@ final class AirPrintBackend: @unchecked Sendable {
 
   func savePrinter(_ printer: SavedAirPrintPrinter?) {
     lock.withLock {
+      selectionGeneration &+= 1
       storedPrinter = printer
       storedOffline = false
       if let printer, let data = try? JSONEncoder().encode(printer) {
@@ -591,6 +606,20 @@ final class AirPrintBackend: @unchecked Sendable {
     )
   }
 
+  func suspendStatusReads() {
+    lock.withLock { statusReadsSuspended = true; selectionGeneration &+= 1 }
+  }
+
+  func resumeStatusReads() {
+    lock.withLock { statusReadsSuspended = false; selectionGeneration &+= 1 }
+  }
+
+  func markOffline(ifSelected url: URL) {
+    lock.withLock {
+      if storedPrinter?.url == url { storedOffline = true }
+    }
+  }
+
   func makeQueueService() -> QueueService {
     let backend = self
     let transport = PrintTransport(
@@ -601,29 +630,28 @@ final class AirPrintBackend: @unchecked Sendable {
         }
       },
       inspect: { printer in
-        guard let url = URL(string: printer.id) else {
-          backend.lock.withLock { backend.storedOffline = true }
-          return (.unreachable, PrinterCapabilities())
-        }
+        guard let url = URL(string: printer.id) else { return (.unreachable, PrinterCapabilities()) }
+        guard let generation = backend.lock.withLock({
+          backend.statusReadsSuspended || backend.storedPrinter?.urlString != printer.id ? nil : backend.selectionGeneration
+        }) else { return (.unknown, PrinterCapabilities()) }
         let result = backend.driver.contact(url: url, timeout: 25)
-        guard result.reachable else {
-          backend.lock.withLock { backend.storedOffline = true }
-          let lastDuplex = backend.savedPrinter?.supportsDuplex ?? false
-          return (.unreachable, Self.capabilities(supportsDuplex: lastDuplex))
-        }
-        backend.lock.withLock {
-          backend.storedOffline = false
-          if var saved = backend.storedPrinter, saved.urlString == printer.id {
-            if let name = result.name, !name.isEmpty { saved.name = name }
-            if let model = result.makeAndModel { saved.makeAndModel = model }
-            saved.supportsDuplex = result.supportsDuplex
-            backend.storedPrinter = saved
-            if let data = try? JSONEncoder().encode(saved) {
-              backend.defaults.set(data, forKey: Self.savedPrinterKey)
-            }
+        return backend.lock.withLock {
+          // Finishing a stale read must not alter a newly selected device (even A → B → A).
+          guard !backend.statusReadsSuspended, generation == backend.selectionGeneration, var saved = backend.storedPrinter,
+            saved.urlString == printer.id else { return (.unknown, PrinterCapabilities()) }
+          backend.storedOffline = !result.reachable
+          guard result.reachable else {
+            return (.unreachable, Self.capabilities(supportsDuplex: saved.supportsDuplex))
           }
+          if let name = result.name, !name.isEmpty { saved.name = name }
+          if let model = result.makeAndModel { saved.makeAndModel = model }
+          saved.supportsDuplex = result.supportsDuplex
+          backend.storedPrinter = saved
+          if let data = try? JSONEncoder().encode(saved) {
+            backend.defaults.set(data, forKey: Self.savedPrinterKey)
+          }
+          return (.ready, Self.capabilities(supportsDuplex: result.supportsDuplex))
         }
-        return (.ready, Self.capabilities(supportsDuplex: result.supportsDuplex))
       },
       spool: { _, _, _ in throw SubmissionBlock.changed },
       spoolRequest: { request, file, owner, gate in

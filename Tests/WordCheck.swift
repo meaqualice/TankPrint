@@ -13,8 +13,56 @@ import os
 
   private static func run() throws {
     let fm = FileManager.default
-    let testDir = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent(
-      "build/word-test")
+    let args = CommandLine.arguments
+    let testDir: URL
+    if let i = args.firstIndex(of: "--fixture-dir") {
+      guard args.indices.contains(i + 1) else { throw Problem("missing fixture directory") }
+      testDir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+    } else {
+      testDir = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent(
+        "build/word-test")
+    }
+    if args.contains("--prepare-marked-reference") {
+      _ = try cohortID(testDir)
+      let expected = try fixtureDigest(in: testDir)
+      let layout = try LibreOffice.render(
+        Data(contentsOf: testDir.appendingPathComponent("layout.docx")), operation: nil)
+      let review = try LibreOffice.render(
+        Data(contentsOf: testDir.appendingPathComponent("review.docx")), operation: nil)
+      guard expected == (try fixtureDigest(in: testDir)) else { throw Problem("fixtures changed") }
+      try measureLayout(layout, review: review, engine: .libre, dir: testDir, mode: .reference)
+      print(
+        "Prepared marked true LibreOffice PDF reference only; no Word automation or print jobs.")
+      return
+    }
+    if args.contains("--prepare-unmarked-reference") {
+      guard let i = args.firstIndex(of: "--not-before"), args.indices.contains(i + 1),
+        let start = ISO8601DateFormatter().date(from: args[i + 1])
+      else {
+        throw Problem("supply --not-before with the original session start time in ISO 8601 UTC")
+      }
+      try prepareUnmarkedReference(in: testDir, start: start)
+      return
+    }
+    let unmarked = args.contains("--unmarked-word-diagnostic")
+    if let i = args.firstIndex(of: unmarked ? "--unmarked-word-diagnostic" : "--manual-word-pdf") {
+      guard args.indices.contains(i + 2) else {
+        throw Problem("supply the fresh Word layout and review PDFs, in that order")
+      }
+      try checkManualWord(
+        layoutURL: URL(fileURLWithPath: args[i + 1]), reviewURL: URL(fileURLWithPath: args[i + 2]),
+        dir: testDir, unmarked: unmarked)
+      return
+    }
+    if args.contains("--check-libre-reference") {
+      let record = try readEvidence(manualLibreMode(testDir), dir: testDir)
+      guard record.engine == DocumentEngine.libre.rawValue,
+        record.cohort == (try cohortID(testDir)),
+        record.fixtureDigest == (try fixtureDigest(in: testDir))
+      else { throw Problem("LibreOffice reference does not match these marked fixtures") }
+      print("Verified current LibreOffice reference and both PDF fingerprints: " + record.cohort)
+      return
+    }
     let source = testDir.appendingPathComponent("中文排版.docx")
     let real = CommandLine.arguments.contains("--real")
     let useLibre = CommandLine.arguments.contains("--libre")
@@ -187,7 +235,85 @@ import os
     print("PASS Word 缓存、占用、文件变更和副本清理")
     try faultChecks(in: work, source: original, pdf: sample16)
     try negativeVisualControl()
+    try cohortNegativeControl()
+    try wordPDFGuards(in: work, source: original, validPDF: sample16)
   }
+}
+
+private func wordPDFGuards(in dir: URL, source: URL, validPDF: Data) throws {
+  let fm = FileManager.default
+  let scratch = dir.appendingPathComponent("strict-output", isDirectory: true)
+  // Same auto driver says "converted" for all four runs. It must fail closed and never
+  // cache a missing, empty or renamed OOXML file; a subsequent real PDF may succeed.
+  let outputs: [Data?] = [nil, Data(), try Data(contentsOf: source), validPDF]
+  let attempts = OSAllocatedUnfairLock(initialState: 0)
+  let converter = WordConverter(
+    folder: scratch,
+    invoke: { args, _ in
+      if args.count == 1 { return "free" }
+      let bytes = attempts.withLock { i -> Data? in
+        defer { i += 1 }
+        return outputs[i]
+      }
+      if let bytes { try bytes.write(to: URL(fileURLWithPath: args[2])) }
+      return "converted"
+    })
+  for _ in 0..<3 {
+    do {
+      _ = try converter.convert(source)
+      throw Problem("invalid Word output accepted")
+    } catch is WordExportFailure {}
+  }
+  let result = try converter.convert(source)
+  let cache = try converter.convert(source)
+  guard !result.reused, result.pdf == validPDF, cache.reused, attempts.withLock({ $0 }) == 4,
+    try fm.contentsOfDirectory(atPath: scratch.path).isEmpty
+  else { throw Problem("invalid output was cached or left scratch files") }
+  let specific = WordConverter.automationError(
+    "synthetic: TANKPRINT_WORD_PDF_EXPORT_UNHANDLED (-1708)")
+  let other = WordConverter.automationError("synthetic non-export failure (-1708)")
+  guard specific.message != other.message, specific.message.contains("1708"),
+    !specific.message.contains("synthetic"), specific.restartRecommended, !other.restartRecommended,
+    !WordConverter.automationError("synthetic (-1743)").restartRecommended,
+    !WordConverter.automationError("synthetic (-1712)").restartRecommended,
+    isWordMetadata(creator: "Microsoft® Word for Mac", producer: "Quartz PDFContext"),
+    isWordMetadata(creator: "Word", producer: "Quartz PDFContext"),
+    !isWordMetadata(creator: "Writer", producer: "LibreOffice"),
+    !isWordMetadata(creator: "Microsoft Word", producer: "LibreOffice"),
+    !isWordMetadata(creator: "Unknown", producer: "Quartz PDFContext")
+  else { throw Problem("export stage or PDF origin was misidentified") }
+  print(
+    "PASS Word rejects missing/empty/renamed DOCX outputs; -1708 is specific to the verified PDF-export stage"
+  )
+  // The engine never quits Word or automatically replays a failed export. The user chooses
+  // the second import explicitly after they have safely saved and quit their own documents.
+  let calls = OSAllocatedUnfairLock(initialState: 0)
+  let cleaned = OSAllocatedUnfairLock(initialState: 0)
+  let retryable = WordConverter(folder: scratch, invoke: { args, _ in
+    if args.count == 1 { return "free" }
+    if args.first == "--close-owned-copy" {
+      cleaned.withLock { $0 += 1 }
+      return "closed"
+    }
+    let n = calls.withLock { value -> Int in value += 1; return value }
+    if n == 1 { throw specific }
+    try validPDF.write(to: URL(fileURLWithPath: args[2]))
+    return "converted"
+  })
+  do {
+    _ = try retryable.convert(source)
+    throw Problem("Word refusal should not auto-retry")
+  } catch let error as WordExportFailure {
+    guard error.restartRecommended, calls.withLock({ $0 }) == 1,
+      cleaned.withLock({ $0 }) == 1,
+      try fm.contentsOfDirectory(atPath: scratch.path).isEmpty
+    else { throw Problem("Word recovery was misclassified or automatically replayed") }
+  }
+  let explicitRetry = try retryable.convert(source)
+  guard !explicitRetry.reused, explicitRetry.reference.engine == .word,
+    explicitRetry.pdf == validPDF, calls.withLock({ $0 }) == 2
+  else { throw Problem("explicit Word retry cached a failure or changed engine") }
+  print("PASS exact Word PDF -1708 supports explicit retry; never auto-replay or switch engine")
 }
 
 private func samplePDF(_ pages: Int) throws -> Data {
@@ -422,15 +548,144 @@ private struct VisibleProbe: Codable {
 }
 private struct LayoutEvidence: Codable {
   let engine: String, version: String, fixtureDigest: String, pages: Int, reviewPages: Int
+  let mode: EvidenceMode, cohort: String, layoutSHA256: String, reviewSHA256: String
   let probes: [String: VisibleProbe], optionalReview: [String: String]
   let tableBreaks: [Int], fractionInk: Int, reviewAnnotations: Int
+}
+private enum EvidenceMode: String, Codable {
+  case reference = "marked-libreoffice-direct-reference"
+  case word = "word-automation"
+  case libre = "libreoffice-headless"
+  case manual = "word-manual-export"
+  case unmarkedWord = "diagnostic-unmarked-manual-word"
+  case unmarkedLibre = "diagnostic-unmarked-libreoffice"
+  var unmarked: Bool { self == .unmarkedWord || self == .unmarkedLibre }
+  var stem: String {
+    switch self {
+    case .word: return "Word"
+    case .libre: return "LibreOffice"
+    case .reference: return "LibreOffice-reference"
+    case .manual: return "Word-manual"
+    case .unmarkedWord: return "Word-unmarked"
+    case .unmarkedLibre: return "LibreOffice-unmarked"
+    }
+  }
+  var reviewName: String { self == .word ? "Output-review.pdf" : stem + "-review.pdf" }
+  func folder(_ dir: URL) -> URL {
+    if unmarked { return dir.appendingPathComponent("unmarked-diagnostic", isDirectory: true) }
+    return self == .manual
+      ? dir.appendingPathComponent("manual-word-report", isDirectory: true) : dir
+  }
+}
+private func digest(_ data: Data) -> String {
+  SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+private func cohortID(_ dir: URL) throws -> String {
+  let id = try String(contentsOf: dir.appendingPathComponent("fixture-id.txt"), encoding: .utf8)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+  let alphabet = Set("0123456789ABCDEF".utf8)
+  guard id.utf8.count == 16, id.utf8.allSatisfy(alphabet.contains) else {
+    throw Problem("invalid fixture cohort; regenerate and export both DOCX files together")
+  }
+  return id
+}
+private func isWordMetadata(creator: String, producer: String) -> Bool {
+  let combined = (creator + " " + producer).lowercased()
+  guard !combined.contains("libreoffice"), !combined.contains("openoffice") else { return false }
+  return [creator, producer].contains { value in
+    let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if normalized == "word" || normalized == "word for mac" { return true }
+    return normalized.contains("microsoft")
+      && normalized.range(of: #"\bword\b"#, options: .regularExpression) != nil
+  }
+}
+private func identifiesWord(_ pdf: PDFDocument) -> Bool {
+  let props = pdf.documentAttributes
+  return isWordMetadata(
+    creator: props?[PDFDocumentAttribute.creatorAttribute] as? String ?? "",
+    producer: props?[PDFDocumentAttribute.producerAttribute] as? String ?? "")
+}
+// A pair already handed to a user before visible cohorts existed is still diagnostically
+// useful. Its source bytes and session start are pinned; it can never satisfy either batch gate.
+private struct UnmarkedSession: Codable { let sourceDigest: String, notBefore: Date }
+private func prepareUnmarkedReference(in dir: URL, start: Date) throws {
+  let fm = FileManager.default
+  guard !fm.fileExists(atPath: dir.appendingPathComponent("fixture-id.txt").path) else {
+    throw Problem("do not downgrade a marked fixture to an unmarked diagnostic")
+  }
+  let output = EvidenceMode.unmarkedLibre.folder(dir)
+  try fm.createDirectory(
+    at: output, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  let manifest = output.appendingPathComponent("session.json")
+  guard !fm.fileExists(atPath: manifest.path) else {
+    throw Problem("reference is already sealed; do not overwrite it")
+  }
+  let session = UnmarkedSession(sourceDigest: try fixtureDigest(in: dir), notBefore: start)
+  let layout = try LibreOffice.render(
+    Data(contentsOf: dir.appendingPathComponent("layout.docx")), operation: nil)
+  let review = try LibreOffice.render(
+    Data(contentsOf: dir.appendingPathComponent("review.docx")), operation: nil)
+  guard session.sourceDigest == (try fixtureDigest(in: dir)) else {
+    throw Problem("fixtures changed")
+  }
+  try measureLayout(layout, review: review, engine: .libre, dir: dir, mode: .unmarkedLibre)
+  try JSONEncoder().encode(session).write(to: manifest, options: .withoutOverwriting)
+  print("Prepared isolated LibreOffice reference for unmarked diagnostics only; no Word call.")
+}
+private func checkManualWord(layoutURL: URL, reviewURL: URL, dir: URL, unmarked: Bool) throws {
+  let fm = FileManager.default
+  let mode: EvidenceMode = unmarked ? .unmarkedWord : .manual
+  let output = mode.folder(dir)
+  try fm.createDirectory(
+    at: output, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  // None of these names are read by automatic --real or --compare.
+  let resultName = unmarked ? "unmarked-layout-diagnostic.txt" : "engine-comparison-manual.txt"
+  for name in [mode.stem + "-layout.json", resultName] {
+    let stale = output.appendingPathComponent(name)
+    if fm.fileExists(atPath: stale.path) { try fm.removeItem(at: stale) }
+  }
+  let layout = try Data(contentsOf: layoutURL)
+  let review = try Data(contentsOf: reviewURL)
+  let session: UnmarkedSession?
+  if unmarked {
+    let sealed = try JSONDecoder().decode(
+      UnmarkedSession.self,
+      from: Data(
+        contentsOf: output.appendingPathComponent("session.json")))
+    guard sealed.sourceDigest == (try fixtureDigest(in: dir)) else {
+      throw Problem("unmarked source DOCX no longer matches the sealed reference")
+    }
+    session = sealed
+  } else {
+    session = nil
+  }
+  for bytes in [layout, review] {
+    guard bytes.starts(with: "%PDF-".utf8), let pdf = PDFDocument(data: bytes),
+      pdf.pageCount > 0, identifiesWord(pdf)
+    else {
+      throw Problem(
+        "cannot verify a Microsoft Word PDF creator/producer in both files; export the two new DOCX files from Word, not LibreOffice or a PDF editor"
+      )
+    }
+    if let session {
+      guard
+        let created = pdf.documentAttributes?[PDFDocumentAttribute.creationDateAttribute] as? Date,
+        created >= session.notBefore, created <= Date().addingTimeInterval(300)
+      else {
+        throw Problem(
+          "unmarked PDF creation date does not establish that it is from this session; not accepted even as current-run diagnostic evidence"
+        )
+      }
+    }
+  }
+  try measureLayout(layout, review: review, engine: .word, dir: dir, mode: mode)
+  try compareLayouts(in: dir, wordMode: mode)
 }
 // Identify precisely the generated DOCX bytes (including the review fixture), so that
 // stale engine reports cannot be compared after the synthetic cases have changed.
 private func fixtureDigest(in dir: URL) throws -> String {
   try ["layout.docx", "review.docx"].map { name in
-    SHA256.hash(data: try Data(contentsOf: dir.appendingPathComponent(name)))
-      .map { String(format: "%02x", $0) }.joined()
+    digest(try Data(contentsOf: dir.appendingPathComponent(name)))
   }.joined(separator: ":")
 }
 private final class LayoutMeasurements {
@@ -514,6 +769,41 @@ private func negativeVisualControl() throws {
   }
 }
 
+private func verifyVisibleCohort(layout: LayoutMeasurements, review: LayoutMeasurements, id: String)
+  throws
+{
+  _ = try layout.required("LAY" + id)
+  _ = try review.required("REV" + id)
+}
+
+private func cohortNegativeControl() throws {
+  func labeled(_ label: String) throws -> LayoutMeasurements {
+    let bytes = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: 300, height: 100)
+    let ctx = CGContext(consumer: CGDataConsumer(data: bytes)!, mediaBox: &box, nil)!
+    ctx.beginPDFPage(nil)
+    ctx.textPosition = CGPoint(x: 10, y: 45)
+    CTLineDraw(
+      CTLineCreateWithAttributedString(
+        NSAttributedString(
+          string: label, attributes: [.font: NSFont.systemFont(ofSize: 13)])), ctx)
+    ctx.endPDFPage()
+    ctx.closePDF()
+    return try LayoutMeasurements(bytes as Data)
+  }
+  let id = "0123456789ABCDEF"
+  let layout = try labeled("LAY" + id)
+  let review = try labeled("REV" + id)
+  try verifyVisibleCohort(layout: layout, review: review, id: id)
+  for (l, r, batch) in [(layout, review, "0123456789ABCDE0"), (review, layout, id)] {
+    do {
+      try verifyVisibleCohort(layout: l, review: r, id: batch)
+      throw Problem("accepted a different or swapped fixture cohort")
+    } catch let error as Problem where error.message.hasPrefix("missing visible probe:") {}
+  }
+  print("PASS stale PDFs and swapped layout/review roles cannot satisfy a fresh visible cohort")
+}
+
 private func measureReview(_ markup: LayoutMeasurements) throws
   -> (probes: [String: VisibleProbe], optional: [String: String])
 {
@@ -543,9 +833,19 @@ private func measureReview(_ markup: LayoutMeasurements) throws
   return (probes, optional)
 }
 
-private func measureLayout(_ bytes: Data, review: Data, engine: DocumentEngine, dir: URL) throws {
+private func measureLayout(
+  _ bytes: Data, review: Data, engine: DocumentEngine, dir: URL,
+  mode explicitMode: EvidenceMode? = nil
+) throws {
   let layout = try LayoutMeasurements(bytes)
   let markup = try LayoutMeasurements(review)
+  let mode: EvidenceMode = explicitMode ?? (engine == .word ? .word : .libre)
+  let output = mode.folder(dir)
+  let cohort = mode.unmarked ? "UNMARKED-DIAGNOSTIC-ONLY" : try cohortID(dir)
+  // Neither unmarked mode is readable by automatic or marked-manual comparison.
+  if !mode.unmarked {
+    try verifyVisibleCohort(layout: layout, review: markup, id: cohort)
+  }
   var probes = [String: VisibleProbe]()
   var breaks = [Int]()
   for key in ["KNOWNFONT41", "MISSINGFONT42", "MATHLEFT17", "MATHRIGHT19"] {
@@ -606,48 +906,80 @@ private func measureLayout(_ bytes: Data, review: Data, engine: DocumentEngine, 
   let reviewMeasurements = try measureReview(markup)
   probes.merge(reviewMeasurements.probes) { _, b in b }
   let optional = reviewMeasurements.optional
-  let bundle: URL?
-  switch engine {
-  case .word:
-    bundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.Word")
-  case .libre:
-    bundle = LibreOffice.executable?.deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
+  let version: String
+  if mode == .manual || mode == .unmarkedWord {
+    // Installed software isn't proof of which version generated a manually supplied PDF.
+    version = "manual PDF; exporter build not attested"
+  } else {
+    let bundle: URL?
+    switch engine {
+    case .word:
+      bundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.Word")
+    case .libre:
+      bundle = LibreOffice.executable?.deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    }
+    guard let bundle,
+      let installed = Bundle(url: bundle)?.object(
+        forInfoDictionaryKey: "CFBundleShortVersionString")
+        as? String, !installed.isEmpty
+    else { throw Problem("could not identify conversion engine version") }
+    version = installed
   }
-  guard let bundle,
-    let version = Bundle(url: bundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-      as? String,
-    !version.isEmpty
-  else { throw Problem("could not identify conversion engine version") }
   let entries = (0..<markup.document.pageCount).reduce(0) {
     $0 + markup.document.page(at: $1)!.annotations.count
   }
   let facts = LayoutEvidence(
     engine: engine.rawValue, version: version, fixtureDigest: try fixtureDigest(in: dir),
     pages: layout.document.pageCount,
-    reviewPages: markup.document.pageCount, probes: probes, optionalReview: optional,
+    reviewPages: markup.document.pageCount, mode: mode, cohort: cohort, layoutSHA256: digest(bytes),
+    reviewSHA256: digest(review), probes: probes, optionalReview: optional,
     tableBreaks: breaks, fractionInk: ink, reviewAnnotations: entries)
   let encode = JSONEncoder()
   encode.outputFormatting = [.prettyPrinted, .sortedKeys]
-  let stem = engine == .word ? "Word" : "LibreOffice"
-  try bytes.write(to: dir.appendingPathComponent(stem + "-layout.pdf"), options: .atomic)
+  let stem = mode.stem
+  try bytes.write(to: output.appendingPathComponent(stem + "-layout.pdf"), options: .atomic)
+  if mode == .manual || mode == .reference || mode.unmarked {
+    try review.write(to: output.appendingPathComponent(mode.reviewName), options: .atomic)
+  }
   // Publish the success record last, after its inspectable rendering is safely on disk.
   try encode.encode(facts).write(
-    to: dir.appendingPathComponent(stem + "-layout.json"), options: .atomic)
+    to: output.appendingPathComponent(stem + "-layout.json"), options: .atomic)
   print(
     "LAYOUT engine=\(engine.rawValue) version=\(version) pages=\(facts.pages) tableBreaks=\(breaks) fractionInk=\(ink) knownFont=\(known.font) fallback=\(missing.font) markers=\(optional)"
   )
 }
 
-private func compareLayouts(in dir: URL) throws {
-  func read(_ name: String) throws -> LayoutEvidence {
-    try JSONDecoder().decode(
-      LayoutEvidence.self, from: Data(contentsOf: dir.appendingPathComponent(name + "-layout.json"))
-    )
+private func manualLibreMode(_ dir: URL) -> EvidenceMode {
+  FileManager.default.fileExists(
+    atPath: dir.appendingPathComponent("LibreOffice-reference-layout.json").path)
+    ? .reference : .libre
+}
+private func readEvidence(_ mode: EvidenceMode, dir: URL) throws -> LayoutEvidence {
+  let root = mode.folder(dir)
+  let record = try JSONDecoder().decode(
+    LayoutEvidence.self,
+    from: Data(
+      contentsOf: root.appendingPathComponent(mode.stem + "-layout.json")))
+  let layout = try Data(contentsOf: root.appendingPathComponent(mode.stem + "-layout.pdf"))
+  let review = try Data(contentsOf: root.appendingPathComponent(mode.reviewName))
+  guard record.mode == mode, record.layoutSHA256 == digest(layout),
+    record.reviewSHA256 == digest(review)
+  else {
+    throw Problem("engine evidence is mislabeled or its PDF files have changed")
   }
-  let w = try read("Word")
-  let l = try read("LibreOffice")
+  return record
+}
+private func compareLayouts(in dir: URL, wordMode: EvidenceMode = .word) throws {
+  let unmarked = wordMode == .unmarkedWord
+  let manual = wordMode == .manual
+  let w = try readEvidence(wordMode, dir: dir)
+  let l = try readEvidence(
+    unmarked ? .unmarkedLibre : (manual ? manualLibreMode(dir) : .libre), dir: dir)
+  let expected = unmarked ? "UNMARKED-DIAGNOSTIC-ONLY" : try cohortID(dir)
   guard w.engine == DocumentEngine.word.rawValue, l.engine == DocumentEngine.libre.rawValue,
+    w.layoutSHA256 != l.layoutSHA256, w.reviewSHA256 != l.reviewSHA256,
+    w.cohort == l.cohort, w.cohort == expected,
     w.fixtureDigest == l.fixtureDigest, w.fixtureDigest == (try fixtureDigest(in: dir))
   else {
     throw Problem("engine evidence does not match the current pair of DOCX fixtures")
@@ -657,6 +989,12 @@ private func compareLayouts(in dir: URL) throws {
     "RROW01", "LROW18", "RROW18", "LROW36", "RROW36", "FONT42", "NEW44", "ANCHOR55", "PAGE66",
   ]
   var report = [
+    unmarked
+      ? "UNMARKED DIAGNOSTIC ONLY. The PDF has no unique visible cohort; not proof of this batch or an automatic Word conversion."
+      : (manual
+        ? "MANUAL WORD EXPORT ONLY; this is not a successful automatic Word conversion."
+        : "AUTOMATIC WORD AND LIBREOFFICE EXPORTS"),
+    "Visible fixture cohort: \(w.cohort)",
     "Word \(w.version) vs LibreOffice \(l.version) (synthetic fixture, normalized page coordinates)",
     "table break rows: \(w.tableBreaks) / \(l.tableBreaks); fraction ink pixels: \(w.fractionInk) / \(l.fractionInk)",
     "review markers: \(w.optionalReview) / \(l.optionalReview)",
@@ -680,7 +1018,16 @@ private func compareLayouts(in dir: URL) throws {
         key, a.page, b.page, a.x - b.x, a.top - b.top, a.ink, b.ink))
   }
   try report.joined(separator: "\n").write(
-    to: dir.appendingPathComponent("engine-comparison.txt"),
+    to: wordMode.folder(dir).appendingPathComponent(
+      unmarked
+        ? "unmarked-layout-diagnostic.txt"
+        : (manual ? "engine-comparison-manual.txt" : "engine-comparison.txt")),
     atomically: true, encoding: .utf8)
-  print("PASS Word \(w.version) / LibreOffice \(l.version) 可见区域对照；差异保留，不宣称像素完全一致")
+  if unmarked {
+    print("已核对未标记样稿的可见版面；无法从 PDF 证明本次批次，不作自动或手工正式验收")
+  } else if manual {
+    print("PASS 手工 Word PDF / LibreOffice 可见区域对照；仅验证版面，不代表 Word 自动导出通过")
+  } else {
+    print("PASS Word \(w.version) / LibreOffice \(l.version) 可见区域对照；差异保留，不宣称像素完全一致")
+  }
 }

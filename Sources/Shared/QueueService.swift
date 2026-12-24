@@ -163,7 +163,8 @@ struct QueueDiagnostics: Sendable {
 
   func refresh(
     automatic: Bool, seconds: Double,
-    canAdjust: @escaping () -> Bool, apply: @escaping (PrinterCapabilities) -> Void
+    canAdjust: @escaping () -> Bool, didInspect: (() -> Void)? = nil,
+    apply: @escaping (PrinterCapabilities) -> Void
   ) {
     if automatic && refreshing { return }
     cancelRefresh()
@@ -198,6 +199,7 @@ struct QueueDiagnostics: Sendable {
         }
         guard request == generation, selected.id == queue else { return }
         deviceState = state
+        didInspect?()
         if automatic && !canAdjust() { return }
         if !automatic || capabilities != profile { apply(profile) }
       } catch is CancellationError {

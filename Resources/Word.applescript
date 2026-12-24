@@ -1,14 +1,59 @@
--- Return only a document whose full path is the scratch file. Some Word versions omit
--- .docx in the displayed name; a matching basename on its own is never authority to close it.
+-- A basename never grants ownership. These pure helpers construct a single allowed address:
+-- Word's own reported Temporary Items / TP-<UUID> / TP-<same UUID>.{docx,pdf}.
+on scratchStem(scratchName)
+    if (length of scratchName) is 44 and scratchName ends with ".docx" then
+        set jobStem to text 1 thru -6 of scratchName
+    else if (length of scratchName) is 43 and scratchName ends with ".pdf" then
+        set jobStem to text 1 thru -5 of scratchName
+    else
+        return missing value
+    end if
+    if (length of jobStem) is not 39 or jobStem does not start with "TP-" then return missing value
+    set uuidText to text 4 thru 39 of jobStem
+    repeat with i from 1 to 36
+        set ch to character i of uuidText
+        if i is in {9, 14, 19, 24} then
+            if ch is not "-" then return missing value
+        else
+            if "0123456789ABCDEF" does not contain ch then return missing value
+        end if
+    end repeat
+    return jobStem
+end scratchStem
+
+on expectedJobFile(rootPath, scratchName)
+    set jobStem to my scratchStem(scratchName)
+    if jobStem is missing value or rootPath does not start with "/" then return missing value
+    if rootPath does not end with "/" then set rootPath to rootPath & "/"
+    return rootPath & jobStem & "/" & scratchName
+end expectedJobFile
+-- END PURE SCRATCH ADDRESS
+
+on isOwnedFile(scratchAlias, scratchName)
+    tell application id "com.microsoft.Word" to set tempRoot to POSIX path of (path to temporary items from user domain)
+    set expected to my expectedJobFile(tempRoot, scratchName)
+    if expected is missing value then return false
+    try
+        set exactAlias to POSIX file expected as alias
+        return exactAlias is scratchAlias
+    on error
+        return false
+    end try
+end isOwnedFile
+
 on ownedCopy(scratchAlias, scratchPath, scratchName)
-    if scratchName does not start with "TP-" or scratchName does not end with ".docx" then return missing value
+    set jobStem to my scratchStem(scratchName)
+    if jobStem is missing value then return missing value
+    if not my isOwnedFile(scratchAlias, scratchName) then return missing value
     set hfsScratch to scratchAlias as text
-    set shortName to text 1 thru -6 of scratchName
     tell application id "com.microsoft.Word"
-        repeat with candidate in {scratchName, shortName}
+        repeat with candidate in {scratchName, jobStem}
             set keyName to contents of candidate
             if exists document keyName then
                 set knownDoc to document keyName
+                try
+                    if (posix full name of knownDoc as text) is scratchPath then return knownDoc
+                end try
                 set knownPath to full name of knownDoc as text
                 if knownPath is scratchPath or knownPath is hfsScratch then return knownDoc
                 try
@@ -19,6 +64,36 @@ on ownedCopy(scratchAlias, scratchPath, scratchName)
     end tell
     return missing value
 end ownedCopy
+
+on closePair(inputAlias, inputPath, inputName)
+    -- Word's Save As can rename the open document. Closing the obsolete input reference
+    -- would raise -1728 *after* a successful write. Re-resolve each exact owned file.
+    if inputName does not end with ".docx" or not my isOwnedFile(inputAlias, inputName) then error "Unexpected Word scratch address." number -1728
+    set jobStem to my scratchStem(inputName)
+    set pdfPath to (text 1 thru -6 of inputPath) & ".pdf"
+    repeat with kind in {"docx", "pdf"}
+        if (contents of kind) is "docx" then
+            set f to inputAlias
+            set p to inputPath
+            set n to inputName
+        else
+            set f to missing value
+            try
+                set f to POSIX file pdfPath as alias
+            end try
+            set p to pdfPath
+            set n to jobStem & ".pdf"
+        end if
+        if f is not missing value then
+            set owned to my ownedCopy(f, p, n)
+            if owned is not missing value then
+                tell application id "com.microsoft.Word" to close owned saving no
+                set remaining to my ownedCopy(f, p, n)
+                if remaining is not missing value then error "Word did not close the private export copy." number -1728
+            end if
+        end if
+    end repeat
+end closePair
 
 on run argv
     -- Never dismiss modal dialogs or quit an interactive Word session.
@@ -33,10 +108,7 @@ on run argv
         set scratchAlias to POSIX file scratchPath as alias
         set scratchName to name of (info for scratchAlias)
         with timeout of 2 seconds
-            set owned to my ownedCopy(scratchAlias, scratchPath, scratchName)
-            if owned is not missing value then
-                tell application id "com.microsoft.Word" to close owned saving no
-            end if
+            my closePair(scratchAlias, scratchPath, scratchName)
         end timeout
         return "closed"
     end if
@@ -63,6 +135,8 @@ on run argv
                 if docPath starts with "https:" then return "busy"
             end if
             if checkOnly then return "free"
+            if workName does not end with ".docx" or not my isOwnedFile(workFile, workName) then error "Unexpected Word scratch input." number -1728
+            if outputPath is not ((text 1 thru -6 of workPath) & ".pdf") then error "Unexpected Word scratch output." number -1728
             open workFile read only true add to recent files false
             try
                 set workDoc to missing value
@@ -72,12 +146,17 @@ on run argv
                     delay 0.2
                 end repeat
                 if workDoc is missing value then error "Word did not open the temporary copy." number -1728
-                save as workDoc file name outputPath file format format PDF add to recent files false
-                close workDoc saving no
+                try
+                    save as workDoc file name outputPath file format format PDF add to recent files false
+                on error exportMessage number exportNumber
+                    -- Mark only this exact stage. -1708 from opening/ownership/cleanup is a different failure.
+                    if exportNumber is -1708 then error "TANKPRINT_WORD_PDF_EXPORT_UNHANDLED" number -1708
+                    error exportMessage number exportNumber
+                end try
+                my closePair(workFile, workPath, workName)
             on error msg number codeNum
                 try
-                    set workDoc to my ownedCopy(workFile, workPath, workName)
-                    if workDoc is not missing value then close workDoc saving no
+                    my closePair(workFile, workPath, workName)
                 end try
                 error msg number codeNum
             end try

@@ -8,9 +8,12 @@ struct PDFPreviewView: UIViewRepresentable {
   let area: CGRect
   let sheetSize: CGSize
   let zoom: Double
+  var identifier = "preview.canvas"
+  var reset = 0
 
   func makeUIView(context: Context) -> PDFView {
-    let view = PDFView()
+    let view = FitPDFView()
+    view.accessibilityIdentifier = identifier
     view.autoScales = true
     view.displayMode = .singlePage
     view.displayDirection = .vertical
@@ -24,7 +27,7 @@ struct PDFPreviewView: UIViewRepresentable {
       context.coordinator.lastData = data
       view.document = PDFDocument(data: data)
       view.goToFirstPage(nil)
-      context.coordinator.baseScale = nil
+      context.coordinator.documentChanged = true
     }
     if showBoundary, let document = view.document, let page = document.page(at: 0) {
       let existing = page.annotations.filter { $0.userName == "TankPrintBoundary" }
@@ -46,20 +49,10 @@ struct PDFPreviewView: UIViewRepresentable {
       for annotation in existing { page.removeAnnotation(annotation) }
     }
 
-    if abs(zoom - 1.0) < 0.01 {
-      view.autoScales = true
-      context.coordinator.baseScale = nil
-    } else {
-      if context.coordinator.baseScale == nil {
-        view.autoScales = true
-        view.layoutDocumentView()
-        context.coordinator.baseScale = max(view.scaleFactor, 0.1)
-      }
-      view.autoScales = false
-      let target = (context.coordinator.baseScale ?? 1.0) * CGFloat(zoom)
-      if abs(view.scaleFactor - target) > 0.01 {
-        view.scaleFactor = target
-      }
+    if let fitView = view as? FitPDFView {
+      fitView.setZoom(zoom, documentChanged: context.coordinator.documentChanged || context.coordinator.lastReset != reset)
+      context.coordinator.lastReset = reset
+      context.coordinator.documentChanged = false
     }
   }
 
@@ -67,7 +60,41 @@ struct PDFPreviewView: UIViewRepresentable {
 
   final class Coordinator {
     var lastData: Data?
-    var baseScale: CGFloat?
+    var documentChanged = false
+    var lastReset = 0
+  }
+}
+
+// Keep magnification relative to the current fitted page when the actual iPad
+// window is resized or rotated. PDFKit remains responsible for pinch/pan.
+private final class FitPDFView: PDFView {
+  private var desiredZoom = 1.0
+  private var fittedSize = CGSize.zero
+  private var needsFit = true
+
+  func setZoom(_ zoom: Double, documentChanged: Bool) {
+    guard desiredZoom != zoom || documentChanged || fittedSize != bounds.size else { return }
+    desiredZoom = zoom
+    needsFit = true
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard document != nil, bounds.width > 0, bounds.height > 0,
+      needsFit || fittedSize != bounds.size else { return }
+    needsFit = false
+    fittedSize = bounds.size
+    if abs(desiredZoom - 1) < 0.01 {
+      autoScales = false
+      autoScales = true
+    } else {
+      let fit = scaleFactorForSizeToFit
+      guard fit.isFinite, fit > 0 else { return }
+      autoScales = false
+      let target = fit * CGFloat(desiredZoom)
+      if abs(scaleFactor - target) > 0.01 { scaleFactor = target }
+    }
   }
 }
 

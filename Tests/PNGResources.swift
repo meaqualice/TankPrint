@@ -16,9 +16,12 @@ enum PNGResources {
       bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue)
     else { throw Problem("image canvas") }
     let left = CGFloat(width) / 2, low = CGFloat(height) / 2
-    for (x,y,r,g,b,a) in [(0,0,0.9,0.1,0.05,alpha ? 0.0 : 1),
+    let quadrants: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+      (0,0,0.9,0.1,0.05,alpha ? 0.0 : 1),
       (left,0,0.1,0.9,0.2,alpha ? 0.45 : 1),
-      (0,low,0.1,0.2,0.95,1), (left,low,0.95,0.65,0.1,1)] {
+      (0,low,0.1,0.2,0.95,1), (left,low,0.95,0.65,0.1,1)
+    ]
+    for (x,y,r,g,b,a) in quadrants {
       let fill = CGColor(colorSpace: color, components: [r,g,b,a])!
       ctx.setFillColor(fill)
       ctx.fill(CGRect(x: x, y: y, width: left, height: low))
@@ -112,7 +115,9 @@ enum PNGResources {
         let a = i >= pixelStride ? Int(row[i-pixelStride]) : 0
         let b = Int(previous[i]), c = i >= pixelStride ? Int(previous[i-pixelStride]) : 0
         let pa = abs(b-c), pb = abs(a-c), pc = abs(a+b-2*c)
-        let prediction = [0, a, b, (a+b)/2, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][y]
+        let paeth: Int = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
+        let predictors: [Int] = [0, a, b, (a+b)/2, paeth]
+        let prediction = predictors[y]
         filtered.append(row[i] &- UInt8(prediction))
       }
       for x in 0..<w {
@@ -137,11 +142,16 @@ enum PNGResources {
       let crc = body.withUnsafeBytes { raw in crc32(0, raw.bindMemory(to: UInt8.self).baseAddress!, UInt32(raw.count)) }
       return be(UInt32(value.count)) + body + be(UInt32(crc))
     }
-    let data = Data([137,80,78,71,13,10,26,10]) + chunk("IHDR", be(UInt32(w)) + be(UInt32(h)) +
-      Data([8, components == 3 ? 6 : 4, 0,0,0])) +
-      chunk("IDAT", Data(compressed.prefix(1))) +
-      chunk("IDAT", Data(compressed[1..<3])) +
-      chunk("IDAT", Data(compressed.dropFirst(3))) + chunk("IEND", Data())
+    var header = be(UInt32(w))
+    header.append(be(UInt32(h)))
+    let colorType: UInt8 = components == 3 ? 6 : 4
+    header.append(contentsOf: [8, colorType, 0, 0, 0])
+    var data = Data([137,80,78,71,13,10,26,10])
+    data.append(chunk("IHDR", header))
+    data.append(chunk("IDAT", Data(compressed.prefix(1))))
+    data.append(chunk("IDAT", Data(compressed[1..<3])))
+    data.append(chunk("IDAT", Data(compressed.dropFirst(3))))
+    data.append(chunk("IEND", Data()))
     let url = directory.appendingPathComponent("exact-\(components).png")
     try data.write(to: url)
     let source = try DocumentImporter.importFile(url, named: url.lastPathComponent)
@@ -161,6 +171,19 @@ enum PNGResources {
       let alpha = CGPDFStreamCopyData(mask, &format) as Data?, format == .raw,
       samples == Data(expectedColor), alpha == Data(expectedAlpha)
     else { throw Problem("8-bit PNG original samples differ for \(components) components") }
+  }
+
+  // Check each RGBA component explicitly. Keep this expression simple enough
+  // for the slow Intel Swift frontend as well as Apple Silicon.
+  private static func pixelMatches(
+    _ actual: [UInt8], _ expected: [UInt8], at base: Int, tolerance: Int
+  ) -> Bool {
+    for channel: Int in 0..<4 {
+      let observed: Int = Int(actual[base + channel])
+      let reference: Int = Int(expected[base + channel])
+      if abs(observed - reference) > tolerance { return false }
+    }
+    return true
   }
 
   static func imageChecks(at directory: URL) throws {
@@ -197,7 +220,7 @@ enum PNGResources {
       // P3 colored corners and all eight orientation/mirror cases must agree.
       for y in [h/4, h*3/4] { for x in [w/4, w*3/4] {
         let idx = (y*w+x)*4
-        guard zip(actual[idx..<idx+4], wanted[idx..<idx+4]).allSatisfy({ abs(Int($0)-Int($1)) <= 4 })
+        guard pixelMatches(actual, wanted, at: idx, tolerance: 4)
         else { throw Problem("orientation/color/alpha mismatch \(orientation) at \(x),\(y): \(actual[idx..<idx+4]) vs \(wanted[idx..<idx+4])") }
       }}
     }
@@ -296,9 +319,13 @@ enum PNGResources {
         ctx.drawPDFPage(page)
       }
       if let reference { precondition(reference == pixels) } else { reference = pixels }
-      let nonwhite = stride(from: 0, to: pixels.count, by: 4).filter { base in
-        pixels[base+3] > 240 && (0...2).contains { pixels[base+$0] < 180 }
-      }.count
+      var nonwhite = 0
+      for base in stride(from: 0, to: pixels.count, by: 4) {
+        if pixels[base + 3] > 240 {
+          let hasInk = pixels[base] < 180 || pixels[base + 1] < 180 || pixels[base + 2] < 180
+          if hasInk { nonwhite += 1 }
+        }
+      }
       guard nonwhite > 500 else { throw Problem("missing photo ink") }
       // An identical blank/wrong copy would pass the equality check above.
       // Compare against the tiny *independently generated* color oracle at
@@ -312,16 +339,16 @@ enum PNGResources {
         ctx.concatenate(referencePage.getDrawingTransform(.mediaBox, rect: box, rotate: 0, preserveAspectRatio: true))
         ctx.drawPDFPage(referencePage)
       }
-      let tolerance = which == "heic" ? 13 : 6
+      let tolerance: Int = which == "heic" ? 13 : 6
       for y in 0..<96 {
         let center = CGFloat(96 - y) - 0.5
         guard center > imageBounds.minY + 2, center < imageBounds.maxY - 2,
           abs(center - imageBounds.midY) > 2 else { continue }
-        for fraction in [0.25, 0.75] {
-          let x = Int(imageBounds.minX + imageBounds.width * fraction)
-          let base = (y*96+x)*4
-          guard zip(pixels[base..<base+4], oracle[base..<base+4])
-            .allSatisfy({ abs(Int($0)-Int($1)) <= tolerance })
+        let fractions: [CGFloat] = [0.25, 0.75]
+        for fraction in fractions {
+          let x: Int = Int(imageBounds.minX + imageBounds.width * fraction)
+          let base: Int = (y * 96 + x) * 4
+          guard pixelMatches(pixels, oracle, at: base, tolerance: tolerance)
           else {
             throw Problem("copy \(i) \(which) reference color/band at \(x),\(y): \(pixels[base..<base+4]) vs \(oracle[base..<base+4])")
           }

@@ -29,12 +29,17 @@ enum Updates {
   static let endpoint = URL(
     string: "https://api.github.com/repos/meaqualice/TankPrint/releases/latest")!
   static let releases = URL(string: "https://github.com/meaqualice/TankPrint/releases/latest")!
+  struct HTTPFailure: LocalizedError {
+    let status: Int
+    var errorDescription: String? { "GitHub releases returned HTTP \(status)" }
+  }
   private struct Release: Decodable {
     let tag_name: String
     let draft, prerelease: Bool
   }
   static func parse(_ data: Data, status: Int) throws -> StableVersion {
-    guard status == 200, let release = try? JSONDecoder().decode(Release.self, from: data),
+    guard status == 200 else { throw HTTPFailure(status: status) }
+    guard let release = try? JSONDecoder().decode(Release.self, from: data),
       !release.draft, !release.prerelease, release.tag_name.hasPrefix("v"),
       let latest = StableVersion(String(release.tag_name.dropFirst()))
     else {
@@ -45,6 +50,9 @@ enum Updates {
   static func latest() async throws -> StableVersion {
     let session = URLSession(configuration: .ephemeral)
     defer { session.finishTasksAndInvalidate() }
+    return try await latest(using: session)
+  }
+  static func latest(using session: URLSession) async throws -> StableVersion {
     var request = URLRequest(
       url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

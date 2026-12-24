@@ -29,6 +29,10 @@ import SwiftUI
 }
 
 extension Studio {
+  var canReviewPrint: Bool {
+    idle && !docs.isEmpty && !readingCapabilities && !requiresDuplexChoice
+  }
+
   var idle: Bool {
     !busy && importReview == nil && back == nil && !confirm && !showFiles
       && !savePreset

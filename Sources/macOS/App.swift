@@ -8,9 +8,11 @@ import UniformTypeIdentifiers
   #else
     @StateObject private var workspace = Workspace()
   #endif
+  @StateObject private var printMenu = DocumentPrintMenu()
   var body: some Scene {
     Window("TankPrint", id: "studio") {
       StudioView(s: workspace.main, workspace: workspace)
+        .onAppear { printMenu.connect(to: workspace) }
         .frame(minWidth: 950, minHeight: 620)
     }.defaultSize(width: 1100, height: 735)
       .commands { StudioCommands(workspace: workspace) }
@@ -19,6 +21,7 @@ import UniformTypeIdentifiers
     }.defaultSize(width: 700, height: 500)
     Window(tr("Quick Print"), id: "quick") {
       StudioView(s: workspace.quick, workspace: workspace)
+        .onAppear { printMenu.connect(to: workspace) }
         .frame(minWidth: 800, minHeight: 620)
     }.defaultSize(width: 920, height: 735)
   }
@@ -158,8 +161,8 @@ struct StudioView: View {
                 Button(s.hasDraft ? tr("Return to Queue") : tr("Cancel")) { s.leaveQuick() }
               }
               Button(tr("Export PDF…")) { s.exportPDF() }.disabled(!s.canPrint)
-              Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent).disabled(
-                s.docs.isEmpty || s.readingCapabilities || s.requiresDuplexChoice)
+              Button(tr("Print…")) { s.confirm = true }.buttonStyle(.borderedProminent)
+                .disabled(!s.canReviewPrint)
             }
           }
         }.disabled(s.busy).padding(14)
